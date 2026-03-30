@@ -1,0 +1,35 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  check-rust:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Linux dependencies
+        run: |
+          sudo apt update
+          sudo apt install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+      - name: Create placeholder sidecars
+        run: |
+          touch src-tauri/binaries/ffmpeg-x86_64-unknown-linux-gnu
+          touch src-tauri/binaries/yt-dlp-x86_64-unknown-linux-gnu
+      - run: cd src-tauri && cargo check
+      - run: cd src-tauri && cargo test
+      - run: cd src-tauri && cargo clippy -- -D warnings
+
+  check-frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npm run build

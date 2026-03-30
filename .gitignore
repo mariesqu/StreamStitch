@@ -1,0 +1,29 @@
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+
+# Rust target
+src-tauri/target/
+
+# Sidecar binaries (downloaded per platform)
+src-tauri/binaries/
+
+# IDE
+.vscode/
+.idea/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Env
+.env
+*.local
+
+# Claude Code internals
+.claude/
+
+# Temp
+*.bat
