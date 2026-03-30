@@ -79,8 +79,9 @@ case "$TARGET" in
       echo "Downloading FFmpeg for Linux..."
       TMPDIR=$(mktemp -d)
       curl -L -o "$TMPDIR/ffmpeg.tar.xz" "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linux64-gpl.tar.xz"
-      tar xf "$TMPDIR/ffmpeg.tar.xz" -C "$TMPDIR" --strip-components=2 "*/bin/ffmpeg"
-      mv "$TMPDIR/ffmpeg" "$FFMPEG_FILE"
+      tar xf "$TMPDIR/ffmpeg.tar.xz" -C "$TMPDIR"
+      FFMPEG_BIN=$(find "$TMPDIR" -name "ffmpeg" -type f | head -1)
+      mv "$FFMPEG_BIN" "$FFMPEG_FILE"
       chmod +x "$FFMPEG_FILE"
       rm -rf "$TMPDIR"
       echo "FFmpeg downloaded: $FFMPEG_FILE"
