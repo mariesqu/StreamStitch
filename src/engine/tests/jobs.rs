@@ -358,6 +358,23 @@ fn a_failed_save_gives_the_last_error() {
 }
 
 #[test]
+fn only_whole_words_ask_to_sign_in() {
+    let (_tmp, result, _) = save_with("echo 'ERROR: no video in blog index' >&2; exit 1");
+    assert_eq!(result.unwrap_err().to_string(), "no video in blog index");
+}
+
+#[test]
+fn a_playlist_that_fails_says_what_was_saved() {
+    let (_tmp, result, _) = save_with(
+        "touch DIR/a.mp4; echo '[streamstitch:file] \"DIR/a.mp4\"'; echo 'ERROR: gone' >&2; exit 1",
+    );
+    assert_eq!(
+        result.unwrap_err().to_string(),
+        "gone (1 other video was saved)"
+    );
+}
+
+#[test]
 fn a_video_that_needs_an_account_says_so() {
     let needs_sign_in = |line: &str, code: u32| {
         let (_tmp, result, _) = save_with(&format!("cat >&2 <<'END'\n{line}\nEND\nexit {code}"));
@@ -630,6 +647,28 @@ fn join_never_writes_over_its_own_files() {
             "The new file cannot replace one of the two it is made from."
         );
         assert_eq!(fs::read(out).unwrap(), padded());
+    }
+}
+
+#[test]
+fn a_join_that_does_not_finish_keeps_the_file_that_was_there() {
+    for ending in ["echo started; sleep 60", "echo full >&2; exit 1"] {
+        let tmp = tempfile::tempdir().unwrap();
+        let body = format!("for out; do :; done; echo half > \"$out\"; {ending}");
+        let tool = script(tmp.path(), "ffmpeg", &body);
+        let (v, a, out) = join_inputs(tmp.path(), GOOD, GOOD);
+        fs::create_dir(out.parent().unwrap()).unwrap();
+        fs::write(&out, "from before").unwrap();
+
+        let cancel = CancelToken::default();
+        join(&ffmpeg(tool), &v, &a, &out, &cancel, &|event| {
+            if event == JobEvent::Log("started".into()) {
+                cancel.cancel();
+            }
+        })
+        .unwrap_err();
+        assert_eq!(fs::read_to_string(&out).unwrap(), "from before");
+        assert_eq!(fs::read_dir(out.parent().unwrap()).unwrap().count(), 1);
     }
 }
 

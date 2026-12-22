@@ -106,10 +106,20 @@ fn join_files(
     // The copies are deleted when these go out of scope.
     let new_video = repaired_copy(video, emit)?;
     let new_audio = repaired_copy(audio, emit)?;
+    // Made in a folder of its own beside the final place, and moved there when
+    // it is complete. The folder is deleted when it goes out of scope.
+    let folder = output.parent().filter(|folder| *folder != Path::new(""));
+    let unfinished = tempfile::Builder::new()
+        .prefix(".streamstitch-")
+        .tempdir_in(folder.unwrap_or(Path::new(".")))?;
+    // ffmpeg goes by the extension.
+    let new_output = unfinished
+        .path()
+        .join(output.file_name().unwrap_or_default());
     let args = ffmpeg_arguments(
         new_video.as_ref().map_or(video, |file| file.path()),
         new_audio.as_ref().map_or(audio, |file| file.path()),
-        output,
+        &new_output,
     );
 
     let mut last_error = None;
@@ -124,6 +134,7 @@ fn join_files(
         let text = format!("FFmpeg could not join them: {reason}");
         return Err(AppError::Other(text));
     }
+    std::fs::rename(&new_output, output)?;
     Ok(Saved {
         path: output.to_path_buf(),
         size: size_of(output),

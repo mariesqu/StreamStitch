@@ -48,7 +48,17 @@ pub fn save(
         }
         emit(JobEvent::Log(line));
     })?;
-    errors.into_result(code)?;
+    errors.into_result(code).map_err(|error| match error {
+        // One video of a playlist failed.
+        AppError::Other(text) if !output.files.is_empty() => {
+            let others = match output.files.len() {
+                1 => "1 other video was saved".to_string(),
+                count => format!("{count} other videos were saved"),
+            };
+            AppError::Other(format!("{text} ({others})"))
+        }
+        error => error,
+    })?;
     output.saved()
 }
 

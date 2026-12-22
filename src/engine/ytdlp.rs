@@ -79,8 +79,12 @@ fn asks_to_sign_in(error: &str) -> bool {
         "members-only",
         "private video",
     ];
-    let error = error.to_lowercase();
-    SIGNS.iter().any(|sign| error.contains(sign))
+    // Whole words: "blog in" is not "log in".
+    let error = format!(" {}", error.to_lowercase());
+    let starts_a_word = |at: usize| !error[..at].ends_with(char::is_alphanumeric);
+    SIGNS
+        .iter()
+        .any(|sign| error.match_indices(sign).any(|(at, _)| starts_a_word(at)))
 }
 
 /// Reads JSON written by Python, which can hold half an emoji where a site cut

@@ -136,7 +136,7 @@ pub fn update_ytdlp(
         return Err(AppError::Cancelled);
     }
     let ytdlp = updated_ytdlp(&options.folder);
-    replace(file, &ytdlp)?;
+    replace(file, &ytdlp, cancel)?;
     Ok(Update {
         ytdlp,
         version: latest,
@@ -276,7 +276,7 @@ fn checksum(sums: &str) -> Option<[u8; 32]> {
 
 /// Windows does not replace a program that is running, such as the old copy
 /// in the check at the start, or one that is being scanned: try for a while.
-fn replace(mut file: TempPath, target: &Path) -> Result<(), AppError> {
+fn replace(mut file: TempPath, target: &Path, cancel: &CancelToken) -> Result<(), AppError> {
     let mut tries = 0;
     while let Err(e) = file.persist(target) {
         if !cfg!(windows) || e.error.kind() != io::ErrorKind::PermissionDenied {
@@ -286,6 +286,9 @@ fn replace(mut file: TempPath, target: &Path) -> Result<(), AppError> {
             return Err(AppError::Other(
                 "yt-dlp is in use. Try again when nothing is downloading.".into(),
             ));
+        }
+        if cancel.is_cancelled() {
+            return Err(AppError::Cancelled);
         }
         tries += 1;
         file = e.path;
