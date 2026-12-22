@@ -78,3 +78,4 @@ pub fn batch_merge(&Tools, &[CachePair], output_folder: &Path, &CancelToken, Emi
 - L12 (user): "And please use designer to reimagine the UI, propose 3 options to improve". Proposals only, in `design/simpler-streamstitch/`: `01-one-box.html`, `02-queue.html`, `03-two-threads.html`. None is implemented.
 - L13 (user, asked which direction to build): "Queue + Two Threads combination".
 - L14: T5: 37 library and 17 UI tests. A real update from GitHub on this Mac went from a fake 2025.01.01 to 2026.12.12 in 3.8 s, a cancel at 20% left no file, and a second update found nothing to do. Not tried on Windows or Linux.
+- L15: The combination is drawn in `design/simpler-streamstitch/04-queue-of-threads.html`. Decisions in it that the user has not confirmed yet: "Save" starts at once in the usual quality while "Choose…" looks the link up first; two downloads run at a time; a failed row opens by itself with a likely fix.

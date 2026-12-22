@@ -3,8 +3,33 @@
   "brief": "Reimagine the StreamStitch window: three structurally different directions for saving a video from a link, joining a video and an audio file, and joining a bilibili folder",
   "feature": "odd/tasks/slint-port.md",
   "artboards": [
-    { "file": "01-one-box.html", "title": "One box", "tradeoff": "Easiest to learn and closest to Quill; one job at a time, and joining files is less visible than a tab", "width": 1720, "height": 1880 },
-    { "file": "02-queue.html", "title": "Queue", "tradeoff": "Best for many videos at once; busier for a single one, and needs new engine work to run a queue", "width": 1720, "height": 1580 },
-    { "file": "03-two-threads.html", "title": "Two threads", "tradeoff": "Most informative and most distinctive; every link waits a few seconds for the lookup, and needs new engine work for it", "width": 1720, "height": 1500 }
+    {
+      "file": "01-one-box.html",
+      "title": "One box",
+      "tradeoff": "Easiest to learn and closest to Quill; one job at a time, and joining files is less visible than a tab",
+      "width": 1720,
+      "height": 1880
+    },
+    {
+      "file": "02-queue.html",
+      "title": "Queue",
+      "tradeoff": "Best for many videos at once; busier for a single one, and needs new engine work to run a queue",
+      "width": 1720,
+      "height": 1580
+    },
+    {
+      "file": "03-two-threads.html",
+      "title": "Two threads",
+      "tradeoff": "Most informative and most distinctive; every link waits a few seconds for the lookup, and needs new engine work for it",
+      "width": 1720,
+      "height": 1500
+    },
+    {
+      "file": "04-queue-of-threads.html",
+      "title": "Queue of threads",
+      "tradeoff": "Combines 02 and 03: start at once or choose first, and follow both streams; the most to build",
+      "width": 1720,
+      "height": 2280
+    }
   ]
 }
