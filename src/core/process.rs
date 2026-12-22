@@ -1,0 +1,152 @@
+use std::ffi::OsString;
+use std::io::{self, BufRead, BufReader, Read};
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::sync::Arc;
+use std::thread;
+use std::time::Duration;
+
+use crate::core::error::AppError;
+
+/// How often a running process is checked for its end and for a cancel.
+const POLL: Duration = Duration::from_millis(50);
+/// How long to wait for more output once the process has ended.
+const LAST_OUTPUT: Duration = Duration::from_secs(1);
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// Asks a running operation to stop. Clones share the same state.
+#[derive(Clone, Default)]
+pub struct CancelToken(Arc<AtomicBool>);
+
+impl CancelToken {
+    pub fn cancel(&self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Source {
+    Stdout,
+    Stderr,
+}
+
+/// Runs a program, passes each line of its output to `on_line`, and returns
+/// its exit code. A cancel stops the program and everything it started.
+pub(crate) fn run(
+    program: &Path,
+    args: &[OsString],
+    cancel: &CancelToken,
+    on_line: &mut dyn FnMut(Source, String),
+) -> Result<i32, AppError> {
+    if cancel.is_cancelled() {
+        return Err(AppError::Cancelled);
+    }
+
+    let mut command = Command::new(program);
+    command
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // Its own group, so that a cancel can kill its children too.
+        command.process_group(0);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+
+    let mut child = command.spawn().map_err(|e| {
+        if e.kind() == io::ErrorKind::NotFound {
+            AppError::Other(format!(
+                "'{}' not found. Make sure it is installed.",
+                program.display()
+            ))
+        } else {
+            AppError::Io(e)
+        }
+    })?;
+
+    // The readers are never joined: a process that outlives the program can
+    // keep the pipes open. They end with the pipes, or with this channel.
+    let (sender, lines) = mpsc::channel();
+    if let Some(stdout) = child.stdout.take() {
+        read_lines(stdout, Source::Stdout, sender.clone());
+    }
+    if let Some(stderr) = child.stderr.take() {
+        read_lines(stderr, Source::Stderr, sender);
+    }
+
+    let mut status = None;
+    loop {
+        if cancel.is_cancelled() {
+            kill_tree(&mut child);
+            return Err(AppError::Cancelled);
+        }
+        if status.is_none() {
+            status = child.try_wait()?;
+        }
+        let wait = if status.is_some() { LAST_OUTPUT } else { POLL };
+        match (lines.recv_timeout(wait), status) {
+            (Ok((source, line)), _) => on_line(source, line),
+            // A cancel may have come during the last wait.
+            (Err(_), Some(_)) if cancel.is_cancelled() => {}
+            (Err(_), Some(status)) => return Ok(status.code().unwrap_or(-1)),
+            (Err(RecvTimeoutError::Timeout), None) => {}
+            // The output is closed but the program still runs.
+            (Err(RecvTimeoutError::Disconnected), None) => thread::sleep(POLL),
+        }
+    }
+}
+
+fn read_lines(pipe: impl Read + Send + 'static, source: Source, sender: Sender<(Source, String)>) {
+    thread::spawn(move || {
+        let mut reader = BufReader::new(pipe);
+        let mut line = Vec::new();
+        while matches!(reader.read_until(b'\n', &mut line), Ok(n) if n > 0) {
+            if line.ends_with(b"\n") {
+                line.pop();
+                if line.ends_with(b"\r") {
+                    line.pop();
+                }
+            }
+            let text = String::from_utf8_lossy(&line).into_owned();
+            if sender.send((source, text)).is_err() {
+                break;
+            }
+            line.clear();
+        }
+    });
+}
+
+fn kill_tree(child: &mut Child) {
+    #[cfg(unix)]
+    // SAFETY: a plain system call. The child leads its own process group.
+    unsafe {
+        libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let _ = Command::new("taskkill")
+            .args(["/T", "/F", "/PID", &child.id().to_string()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .status();
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}

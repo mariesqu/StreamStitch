@@ -1,0 +1,206 @@
+import { ListView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { App, LineKind } from "bridge.slint";
+import { Btn, Check, Field, Segments, Select, Variant } from "controls.slint";
+
+component Panel inherits Rectangle {
+    background: Theme.surface;
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: Theme.border;
+    VerticalLayout {
+        padding: 16px;
+        spacing: 12px;
+        @children
+    }
+}
+
+export component DownloadPanel inherits Panel {
+    Field {
+        label: "Video URL";
+        placeholder: "https://www.bilibili.com/video/...";
+        text <=> App.url;
+        Btn { label: "Paste"; clicked => { App.paste-url(); } }
+    }
+
+    VerticalLayout {
+        spacing: 8px;
+        Segments {
+            label: "Quality";
+            value <=> App.quality;
+            options: [
+                { label: "Best", value: "best" },
+                { label: "1080p", value: "1080" },
+                { label: "720p", value: "720" },
+                { label: "480p", value: "480" },
+            ];
+        }
+        Segments {
+            label: "Format";
+            value <=> App.format;
+            options: [
+                { label: "MP4", value: "mp4" },
+                { label: "MKV", value: "mkv" },
+                { label: "Audio (MP3)", value: "mp3" },
+            ];
+        }
+        HorizontalLayout {
+            alignment: start;
+            spacing: 12px;
+            Check {
+                label: "Use browser cookies (for VIP content)";
+                checked <=> App.use-cookies;
+            }
+            Select {
+                label: "Browser";
+                enabled: App.use-cookies;
+                value <=> App.browser;
+                options: [
+                    { label: "Chrome", value: "chrome" },
+                    { label: "Firefox", value: "firefox" },
+                    { label: "Edge", value: "edge" },
+                    { label: "Brave", value: "brave" },
+                    { label: "Opera", value: "opera" },
+                ];
+            }
+        }
+    }
+
+    Field {
+        label: "Save to";
+        placeholder: "Select output folder...";
+        text <=> App.download-folder;
+        Btn { label: "Browse"; clicked => { App.browse-download-folder(); } }
+    }
+}
+
+export component MergePanel inherits Panel {
+    Field {
+        label: "Video File (.m4s, .mp4, .mkv, .webm)";
+        text <=> App.video-path;
+        Btn { label: "Browse"; clicked => { App.browse-video(); } }
+    }
+    Field {
+        label: "Audio File (.m4s, .m4a, .mp3, .aac)";
+        text <=> App.audio-path;
+        Btn { label: "Browse"; clicked => { App.browse-audio(); } }
+    }
+    Field {
+        label: "Output File";
+        text <=> App.merge-output;
+        Btn { label: "Browse"; clicked => { App.browse-merge-output(); } }
+    }
+    HorizontalLayout {
+        alignment: start;
+        Check {
+            label: "Auto-fix M4S headers (strip bilibili padding bytes)";
+            checked <=> App.fix-headers;
+        }
+    }
+}
+
+export component BatchPanel inherits Panel {
+    Text {
+        text: "Select a bilibili cache folder containing video.m4s + audio.m4s pairs";
+        color: Theme.text-secondary;
+        font-size: Theme.size-body;
+        wrap: word-wrap;
+    }
+    Field {
+        label: "Cache Folder";
+        text <=> App.cache-folder;
+        Btn { label: "Browse"; clicked => { App.browse-cache-folder(); } }
+        Btn {
+            label: "Scan";
+            variant: Variant.primary;
+            enabled: !App.scanning && !App.processing;
+            clicked => { App.scan(); }
+        }
+    }
+    Rectangle {
+        height: 100px;
+        background: Theme.base;
+        border-radius: Theme.radius;
+        border-width: 1px;
+        border-color: Theme.border;
+        if App.pairs.length == 0: Text {
+            x: 12px;
+            y: 10px;
+            text: "No pairs scanned yet";
+            color: Theme.text-muted;
+            font-size: Theme.size-small;
+            font-italic: true;
+        }
+        if App.pairs.length > 0: ListView {
+            x: 1px;
+            y: 1px;
+            width: parent.width - 2px;
+            height: parent.height - 2px;
+            for title[index] in App.pairs: Rectangle {
+                height: 26px;
+                Text {
+                    x: 12px;
+                    width: parent.width - 24px;
+                    text: (index + 1) + ". " + title;
+                    color: Theme.text-secondary;
+                    font-size: Theme.size-body;
+                    overflow: elide;
+                }
+            }
+        }
+    }
+    Field {
+        label: "Output Folder";
+        text <=> App.batch-output;
+        Btn { label: "Browse"; clicked => { App.browse-batch-output(); } }
+    }
+}
+
+export component LogView inherits Rectangle {
+    background: Theme.base;
+    border-radius: Theme.radius;
+    border-width: 1px;
+    border-color: Theme.border;
+
+    if App.log.length == 0: Text {
+        x: 12px;
+        y: 10px;
+        text: "Waiting for action...";
+        color: Theme.text-muted;
+        font-family: Theme.mono;
+        font-size: Theme.size-small;
+        font-italic: true;
+    }
+
+    list := ListView {
+        // Follow the newest line.
+        property <int> count: App.log.length;
+        property <length> end: min(0px, self.visible-height - self.content-height);
+        changed count => { self.content-y = self.end; }
+        changed end => { self.content-y = self.end; }
+
+        x: 1px;
+        y: 6px;
+        width: parent.width - 2px;
+        height: parent.height - 12px;
+
+        for line in App.log: HorizontalLayout {
+            padding-left: 12px;
+            padding-right: 12px;
+            // An input rather than a text, so that it can be selected.
+            TextInput {
+                text: line.text;
+                read-only: true;
+                single-line: false;
+                wrap: word-wrap;
+                font-family: Theme.mono;
+                font-size: Theme.size-small;
+                color: line.kind == LineKind.bad ? Theme.red-text
+                    : line.kind == LineKind.good ? Theme.green-text
+                    : Theme.text-secondary;
+                selection-background-color: Theme.selection;
+                selection-foreground-color: Theme.on-accent;
+            }
+        }
+    }
+}

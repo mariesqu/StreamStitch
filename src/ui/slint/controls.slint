@@ -1,0 +1,437 @@
+import { Theme } from "theme.slint";
+import { Choice } from "bridge.slint";
+
+export enum Variant { secondary, primary, danger }
+
+// What every clickable control shares: pointer, keyboard focus and its ring.
+component Pressable inherits Rectangle {
+    in property <bool> enabled: true;
+    out property <bool> hovered: touch.has-hover && root.enabled;
+    callback clicked();
+
+    border-radius: Theme.radius;
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : not-allowed;
+        clicked => { root.clicked(); }
+    }
+
+    focus := FocusScope {
+        enabled: root.enabled;
+        focus-on-click: false;
+        key-pressed(event) => {
+            if (event.text == " " || event.text == Key.Return) {
+                root.clicked();
+                return accept;
+            }
+            reject
+        }
+    }
+
+    @children
+
+    if focus.has-focus: Rectangle {
+        border-radius: root.border-radius;
+        border-width: 2px;
+        border-color: Theme.blue;
+    }
+}
+
+export component Btn inherits Pressable {
+    in property <string> label;
+    in property <Variant> variant: Variant.secondary;
+    in property <length> font-size: Theme.size-body;
+
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { root.clicked(); }
+
+    height: Theme.control-height;
+    horizontal-stretch: 0;
+    opacity: root.enabled ? 1 : 0.4;
+    background: root.variant == Variant.primary ? (root.hovered ? Theme.green-hover : Theme.green)
+        : root.variant == Variant.danger ? (root.hovered ? Theme.red-hover : Theme.red)
+        : (root.hovered ? Theme.border : Theme.elevated);
+    animate background { duration: 100ms; }
+
+    HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 16px;
+        Text {
+            text: root.label;
+            color: root.variant == Variant.secondary ? Theme.text : Theme.on-accent;
+            font-size: root.font-size;
+            font-weight: Theme.semibold;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+}
+
+export component LineInput inherits Rectangle {
+    in-out property <string> text <=> input.text;
+    in property <string> placeholder;
+    in property <string> label;
+
+    height: Theme.control-height;
+    horizontal-stretch: 1;
+    min-width: 120px;
+    background: Theme.base;
+    border-radius: 4px;
+    border-width: 1px;
+    border-color: input.has-focus ? Theme.blue : Theme.border;
+
+    menu := ContextMenuArea {
+        Menu {
+            MenuItem { title: "Cut"; activated => { input.cut(); } }
+            MenuItem { title: "Copy"; activated => { input.copy(); } }
+            MenuItem { title: "Paste"; activated => { input.paste(); } }
+            MenuItem { title: "Select All"; activated => { input.select-all(); } }
+        }
+
+        view := Rectangle {
+            x: 12px;
+            width: parent.width - 24px;
+            clip: true;
+
+            if input.text == "": Text {
+                x: 0;
+                width: 100%;
+                text: root.placeholder;
+                color: Theme.text-muted;
+                font-size: Theme.size-body;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+
+            input := TextInput {
+                // Keeps the cursor in view when the text is wider than the field.
+                property <length> scroll: 0px;
+                x: min(0px, max(view.width - self.width, self.scroll));
+                width: max(view.width, self.preferred-width + self.text-cursor-width);
+                height: 100%;
+                single-line: true;
+                vertical-alignment: center;
+                color: Theme.text;
+                font-size: Theme.size-body;
+                selection-background-color: Theme.selection;
+                selection-foreground-color: Theme.on-accent;
+                accessible-role: text-input;
+                accessible-label: root.label;
+                accessible-placeholder-text: root.placeholder;
+                accessible-value: self.text;
+
+                cursor-position-changed(at) => {
+                    if (at.x + self.scroll < 0px) {
+                        self.scroll = -at.x;
+                    } else if (at.x + self.scroll > view.width - self.text-cursor-width) {
+                        self.scroll = view.width - at.x - self.text-cursor-width;
+                    }
+                }
+            }
+        }
+    }
+}
+
+// A labelled text field with buttons after it.
+export component Field inherits VerticalLayout {
+    in property <string> label;
+    in property <string> placeholder;
+    in-out property <string> text;
+
+    spacing: 4px;
+
+    Text {
+        text: root.label;
+        color: Theme.blue;
+        font-size: Theme.size-body;
+        font-weight: Theme.semibold;
+        horizontal-stretch: 1;
+    }
+
+    HorizontalLayout {
+        spacing: 8px;
+        LineInput {
+            label: root.label;
+            placeholder: root.placeholder;
+            text <=> root.text;
+        }
+        @children
+    }
+}
+
+component Segment inherits Pressable {
+    in property <string> label;
+    in property <bool> selected;
+
+    accessible-role: radio-button;
+    accessible-label: root.label;
+    accessible-checkable: true;
+    accessible-checked: root.selected;
+    accessible-action-default => { root.clicked(); }
+
+    height: 28px;
+    border-width: 1px;
+    border-color: root.selected ? Theme.blue.with-alpha(40%) : transparent;
+    background: root.selected ? Theme.blue.with-alpha(20%) : Theme.elevated;
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        Text {
+            text: root.label;
+            color: root.selected ? Theme.blue : root.hovered ? Theme.text : Theme.text-secondary;
+            font-size: Theme.size-body;
+            vertical-alignment: center;
+        }
+    }
+}
+
+// One choice out of a few, all visible.
+export component Segments inherits HorizontalLayout {
+    in property <string> label;
+    in property <[Choice]> options;
+    in-out property <string> value;
+
+    spacing: 4px;
+    alignment: start;
+
+    Text {
+        width: 64px;
+        text: root.label;
+        color: Theme.text-secondary;
+        font-size: Theme.size-body;
+        vertical-alignment: center;
+    }
+
+    for option in root.options: Segment {
+        label: option.label;
+        selected: root.value == option.value;
+        clicked => { root.value = option.value; }
+    }
+}
+
+export component Check inherits Pressable {
+    in property <string> label;
+    in-out property <bool> checked;
+
+    accessible-role: checkbox;
+    accessible-label: root.label;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    accessible-action-default => { root.clicked(); }
+
+    height: 28px;
+    horizontal-stretch: 0;
+    border-radius: 4px;
+    clicked => { root.checked = !root.checked; }
+
+    HorizontalLayout {
+        padding-right: 6px;
+        spacing: 8px;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 16px;
+                height: 16px;
+                border-radius: 4px;
+                border-width: 1px;
+                border-color: root.checked ? Theme.blue : Theme.text-muted;
+                background: root.checked ? Theme.blue : Theme.base;
+                if root.checked: Path {
+                    width: 10px;
+                    height: 8px;
+                    viewbox-width: 10;
+                    viewbox-height: 8;
+                    commands: "M 1 4 L 4 7 L 9 1";
+                    stroke: Theme.base;
+                    stroke-width: 2px;
+                }
+            }
+        }
+        Text {
+            text: root.label;
+            color: Theme.text-secondary;
+            font-size: Theme.size-body;
+            vertical-alignment: center;
+        }
+    }
+}
+
+// One choice out of several, in a list that opens.
+export component Select inherits Pressable {
+    in property <string> label;
+    in property <[Choice]> options;
+    in-out property <string> value;
+
+    accessible-role: combobox;
+    accessible-label: root.label;
+    accessible-value: root.value;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { popup.show(); }
+
+    width: 110px;
+    height: 28px;
+    opacity: root.enabled ? 1 : 0.4;
+    border-width: 1px;
+    border-color: Theme.border;
+    background: root.hovered ? Theme.border : Theme.elevated;
+    clicked => { popup.show(); }
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 6px;
+        Rectangle {
+            horizontal-stretch: 1;
+            // Slint cannot search a list, so the label that fits is shown.
+            for option in root.options: Text {
+                x: 0;
+                visible: option.value == root.value;
+                text: option.label;
+                color: Theme.text;
+                font-size: Theme.size-body;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Path {
+                width: 8px;
+                height: 5px;
+                viewbox-width: 8;
+                viewbox-height: 5;
+                commands: "M 0 0 L 4 4 L 8 0";
+                stroke: Theme.text-secondary;
+                stroke-width: 1.5px;
+            }
+        }
+    }
+
+    popup := PopupWindow {
+        x: 0;
+        y: root.height + 2px;
+        width: root.width;
+        height: 28px * root.options.length + 8px;
+
+        Rectangle {
+            background: Theme.elevated;
+            border-radius: Theme.radius;
+            border-width: 1px;
+            border-color: Theme.border;
+
+            VerticalLayout {
+                padding: 4px;
+                for option in root.options: Pressable {
+                    accessible-role: list-item;
+                    accessible-label: option.label;
+                    accessible-action-default => { self.clicked(); }
+                    height: 28px;
+                    border-radius: 4px;
+                    background: self.hovered ? Theme.border : transparent;
+                    clicked => {
+                        root.value = option.value;
+                        popup.close();
+                    }
+                    Text {
+                        x: 8px;
+                        text: option.label;
+                        color: option.value == root.value ? Theme.blue : Theme.text;
+                        font-size: Theme.size-body;
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component TabButton inherits Pressable {
+    in property <string> label;
+    in property <bool> selected;
+
+    accessible-role: tab;
+    accessible-label: root.label;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.selected;
+    accessible-action-default => { root.clicked(); }
+
+    height: 32px;
+    background: root.selected ? Theme.blue.with-alpha(15%) : Theme.elevated;
+
+    HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 16px;
+        Text {
+            text: root.label;
+            color: root.selected ? Theme.blue : root.hovered ? Theme.text : Theme.text-secondary;
+            font-size: Theme.size-body;
+            font-weight: Theme.semibold;
+            vertical-alignment: center;
+        }
+    }
+
+    if root.selected: Rectangle {
+        y: parent.height - 2px;
+        width: parent.width - 2 * Theme.radius;
+        height: 2px;
+        background: Theme.blue;
+    }
+}
+
+export component Dot inherits HorizontalLayout {
+    in property <string> label;
+    in property <bool> ok;
+
+    accessible-role: text;
+    accessible-label: root.label + (root.ok ? ": found" : ": not found");
+
+    spacing: 6px;
+    VerticalLayout {
+        alignment: center;
+        Rectangle {
+            width: 8px;
+            height: 8px;
+            border-radius: 4px;
+            background: root.ok ? Theme.green-hover : Theme.red;
+        }
+    }
+    Text {
+        text: root.label;
+        color: Theme.text-secondary;
+        font-size: Theme.size-small;
+        vertical-alignment: center;
+    }
+}
+
+export component Progress inherits Rectangle {
+    // From 0 to 100, or below 0 while there is no figure yet.
+    in property <float> percent;
+    in property <bool> active;
+
+    accessible-role: progress-indicator;
+    accessible-label: "Progress";
+    accessible-value-minimum: 0;
+    accessible-value-maximum: 100;
+    accessible-value: root.percent < 0 ? "" : round(root.percent);
+
+    height: 6px;
+    border-radius: 3px;
+    clip: true;
+    background: root.active ? Theme.elevated : transparent;
+
+    if root.active && root.percent >= 0: Rectangle {
+        x: 0;
+        width: root.width * min(100, root.percent) / 100;
+        border-radius: 3px;
+        background: Theme.blue;
+        animate width { duration: 300ms; easing: ease-out; }
+    }
+
+    if root.active && root.percent < 0: Rectangle {
+        x: -self.width + (root.width + self.width) * mod(animation-tick(), 1.5s) / 1.5s;
+        width: root.width / 4;
+        border-radius: 3px;
+        background: Theme.blue;
+    }
+}

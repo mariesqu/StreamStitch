@@ -27,3 +27,6 @@ Thumbs.db
 
 # Temp
 *.bat
+
+/target/
+/binaries/

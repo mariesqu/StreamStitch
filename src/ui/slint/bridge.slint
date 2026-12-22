@@ -1,0 +1,50 @@
+export enum Tab { download, merge, batch }
+export enum LineKind { plain, good, bad }
+
+export struct LogLine { text: string, kind: LineKind }
+export struct Choice { label: string, value: string }
+
+// Everything the window shares with the Rust side.
+export global App {
+    in-out property <Tab> tab: Tab.download;
+
+    in property <bool> ytdlp-found;
+    in property <bool> ffmpeg-found;
+
+    in property <bool> processing;
+    in property <bool> scanning;
+    in property <string> status: "Ready";
+    // From 0 to 100, or below 0 while there is no figure yet.
+    in property <float> progress: -1;
+    in property <[LogLine]> log;
+
+    in-out property <string> url;
+    in-out property <string> quality: "best";
+    in-out property <string> format: "mp4";
+    in-out property <bool> use-cookies;
+    in-out property <string> browser: "chrome";
+    in-out property <string> download-folder;
+
+    in-out property <string> video-path;
+    in-out property <string> audio-path;
+    in-out property <string> merge-output;
+    in-out property <bool> fix-headers: true;
+
+    in-out property <string> cache-folder;
+    in property <[string]> pairs;
+    in-out property <string> batch-output;
+
+    callback start();
+    callback cancel();
+    callback scan();
+    callback paste-url();
+    callback copy-log();
+    callback browse-download-folder();
+    callback browse-video();
+    callback browse-audio();
+    callback browse-merge-output();
+    callback browse-cache-folder();
+    callback browse-batch-output();
+    // Messages from the worker thread are waiting.
+    callback drain();
+}

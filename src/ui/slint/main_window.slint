@@ -1,0 +1,144 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { App, Tab, LineKind, LogLine } from "bridge.slint";
+import { Btn, Dot, Progress, TabButton, Variant } from "controls.slint";
+import { BatchPanel, DownloadPanel, LogView, MergePanel } from "panels.slint";
+
+export { App, Tab, LineKind, LogLine, Theme }
+
+export component MainWindow inherits Window {
+    title: "StreamStitch";
+    icon: @image-url("../../../resources/icons/128x128.png");
+    background: Theme.base;
+    preferred-width: 800px;
+    preferred-height: 700px;
+    min-width: 700px;
+    min-height: 600px;
+
+    VerticalLayout {
+        // Header
+        VerticalLayout {
+            padding-top: 16px;
+            padding-bottom: 8px;
+            spacing: 4px;
+            Text {
+                text: "StreamStitch";
+                color: Theme.text;
+                font-size: Theme.size-title;
+                font-weight: 700;
+                horizontal-alignment: center;
+            }
+            Text {
+                text: "Download & merge video+audio streams from 1000+ sites";
+                color: Theme.text-secondary;
+                font-size: Theme.size-body;
+                horizontal-alignment: center;
+            }
+            HorizontalLayout {
+                alignment: center;
+                spacing: 16px;
+                padding-top: 4px;
+                Dot { label: "yt-dlp"; ok: App.ytdlp-found; }
+                Dot { label: "FFmpeg"; ok: App.ffmpeg-found; }
+            }
+        }
+
+        HorizontalLayout {
+            alignment: center;
+            spacing: 4px;
+            padding-top: 8px;
+            padding-bottom: 10px;
+            TabButton {
+                label: "URL Download";
+                selected: App.tab == Tab.download;
+                clicked => { App.tab = Tab.download; }
+            }
+            TabButton {
+                label: "Manual Merge";
+                selected: App.tab == Tab.merge;
+                clicked => { App.tab = Tab.merge; }
+            }
+            TabButton {
+                label: "Batch Merge";
+                selected: App.tab == Tab.batch;
+                clicked => { App.tab = Tab.batch; }
+            }
+        }
+
+        // The panel scrolls when the window is too low for it.
+        scroll := ScrollView {
+            vertical-stretch: 1;
+            content-width: self.visible-width;
+            content-height: max(self.visible-height, panel.preferred-height);
+            panel := VerticalLayout {
+                width: scroll.visible-width;
+                alignment: start;
+                padding-left: 24px;
+                padding-right: 24px;
+                if App.tab == Tab.download: DownloadPanel { }
+                if App.tab == Tab.merge: MergePanel { }
+                if App.tab == Tab.batch: BatchPanel { }
+            }
+        }
+
+        VerticalLayout {
+            padding-left: 24px;
+            padding-right: 24px;
+            padding-top: 8px;
+            padding-bottom: 8px;
+            spacing: 10px;
+            Progress { percent: App.progress; active: App.processing; }
+            HorizontalLayout {
+                alignment: center;
+                spacing: 12px;
+                Btn {
+                    label: App.tab == Tab.download ? "Download & Merge"
+                        : App.tab == Tab.merge ? "Merge Files"
+                        : "Batch Merge";
+                    variant: Variant.primary;
+                    font-size: Theme.size-main;
+                    enabled: !App.processing && !App.scanning;
+                    clicked => { App.start(); }
+                }
+                Btn {
+                    label: "Cancel";
+                    variant: Variant.danger;
+                    font-size: Theme.size-main;
+                    enabled: App.processing;
+                    clicked => { App.cancel(); }
+                }
+            }
+            LogView { height: 140px; }
+        }
+
+        Rectangle {
+            height: 28px;
+            background: Theme.surface;
+            Rectangle {
+                y: 0;
+                height: 1px;
+                background: Theme.border;
+            }
+            Text {
+                x: 16px;
+                width: parent.width - 32px - copy.width;
+                text: App.status;
+                color: Theme.text-secondary;
+                font-size: Theme.size-small;
+                overflow: elide;
+                accessible-role: text;
+                accessible-label: self.text;
+            }
+            copy := Btn {
+                x: parent.width - self.width - 24px;
+                width: self.preferred-width;
+                height: 22px;
+                visible: App.log.length > 0;
+                enabled: self.visible;
+                label: "Copy log";
+                font-size: Theme.size-small;
+                clicked => { App.copy-log(); }
+            }
+        }
+    }
+}

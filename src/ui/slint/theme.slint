@@ -1,0 +1,35 @@
+// The app's design tokens. Components read them from here and never name a
+// colour of their own.
+export global Theme {
+    out property <color> base:           #0d1117;
+    out property <color> surface:        #161b22;
+    out property <color> elevated:       #21262d;
+    out property <color> border:         #30363d;
+
+    out property <color> text:           #e6edf3;
+    out property <color> text-secondary: #8b949e;
+    out property <color> text-muted:     #6e7681;
+    out property <color> on-accent:      #ffffff;
+
+    out property <color> blue:           #58a6ff;
+    out property <color> green:          #238636;
+    out property <color> green-hover:    #2ea043;
+    out property <color> red:            #da3633;
+    out property <color> red-hover:      #f85149;
+    // Readable as text on `base`, unlike the button fills above.
+    out property <color> green-text:     #3fb950;
+    out property <color> red-text:       #f85149;
+    out property <color> selection:      #1f6feb;
+
+    out property <length> size-small: 12px;
+    out property <length> size-body:  13px;
+    out property <length> size-main:  14px;
+    out property <length> size-title: 20px;
+    out property <int> semibold: 600;
+
+    out property <length> radius: 6px;
+    out property <length> control-height: 34px;
+
+    // The system's monospace font, set at start: Slint takes one name only.
+    in property <string> mono: "Menlo";
+}
