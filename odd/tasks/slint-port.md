@@ -11,6 +11,7 @@ Branch: `feat/slint-port`. Keep Windows, macOS (Intel and ARM) and Linux.
 - S4: `ffmpeg` and `yt-dlp` stay bundled and are found without a system install.
 - S5: Tauri is removed only once the new app matches it.
 - S6: "have the possibility to update the library we use for downloads without recompilong, so just an uodate button that will pull the latest version to keep enhancements and bugfixes up-to-date". An update button for yt-dlp, used from the next download on, without a restart. ffmpeg is not part of it.
+- S7: "Queue + Two Threads combination", then "combinated UI looks great, lets implemen tit". The window becomes `design/simpler-streamstitch/04-queue-of-threads.html`. Everything S3 lets a person do stays possible.
 
 ## Design
 
@@ -53,6 +54,43 @@ pub fn batch_merge(&Tools, &[CachePair], output_folder: &Path, &CancelToken, Emi
 - D8: The app downloads the update itself, not with `yt-dlp -U`: that uses GitHub's API, which answered "HTTP Error 403: rate limit exceeded" when tried, a limit per IP address. Instead: read the tag from the `Location` of `https://github.com/yt-dlp/yt-dlp/releases/latest` without following it; stop if it is not newer than the version in use; then get `SHA2-256SUMS` and the file (`yt-dlp.exe`, `yt-dlp_macos`, `yt-dlp_linux`) from `/releases/download/<tag>/`.
 - D9: The new file goes to a temporary file in the same folder. It replaces the copy, by rename, only after its SHA-256 matches, it is executable, and its `--version` gives the tag. Any failure or a cancel leaves what was in use untouched and leaves no temporary file.
 - D10: HTTPS with `ureq` 3, features `rustls`, `platform-verifier`, `win-system-proxy`: company networks add their own certificates and proxies, which the system knows. Only https URLs outside tests. A read timeout, so that a dead connection ends.
+- D11: The engine gets new functions beside the old ones, with their own event type, so that each commit builds. The old `download`, `merge`, `batch_merge` and the events only they use are removed once the new window is in.
+
+```rust
+pub enum JobEvent {
+    Log(String),
+    Title { title: String, height: Option<u32>, language: Option<String> },
+    Stream { kind: StreamKind, received: u64, total: Option<u64>, eta: Option<u64>, done: bool },
+    Joining,                              // both streams are here, or a merge started
+    PairStarted { index: usize },         // join_folder only
+    PairFinished { index: usize, result: Result<Saved, String> },
+}
+pub enum StreamKind { Video, Audio, Both } // Both: one file that has the two
+pub type EmitJob<'a> = &'a (dyn Fn(JobEvent) + Sync);
+pub enum Container { Mp4, Mkv, Mp3 }
+pub enum Pick {
+    Usual { max_height: Option<u32> },
+    Chosen { video: Option<String>, audio: Option<String> }, // yt-dlp format ids
+}
+pub struct SaveOptions { pub url: String, pub folder: PathBuf, pub container: Container, pub pick: Pick, pub cookie_browser: Option<String> }
+pub struct Saved { pub path: PathBuf, pub size: u64, pub files: u32, pub already_there: bool, pub repaired: bool }
+pub struct LinkInfo { pub title: String, pub duration: Option<f64>, pub videos: Vec<VideoChoice>, pub audios: Vec<AudioChoice> }
+pub struct VideoChoice { pub id: String, pub height: Option<u32>, pub size: Option<u64>, pub has_audio: bool }
+pub struct AudioChoice { pub id: String, pub language: Option<String>, pub size: Option<u64> }
+pub fn save(&Tools, &SaveOptions, &CancelToken, EmitJob) -> Result<Saved, AppError>;
+pub fn look_up(&Tools, url: &str, cookie_browser: Option<&str>, &CancelToken, EmitJob) -> Result<LinkInfo, AppError>;
+pub fn join(&Tools, video: &Path, audio: &Path, output: &Path, &CancelToken, EmitJob) -> Result<Saved, AppError>;
+pub fn join_folder(&Tools, &[CachePair], folder: &Path, &CancelToken, EmitJob) -> Result<BatchResult, AppError>;
+pub fn needs_repair(path: &Path) -> bool; // the header has padding
+// AppError gets SignInNeeded: "This video needs you to be signed in"
+// core::reveal::show_file(path: &Path) -> io::Result<()>: selects it in Finder or Explorer, opens its folder on Linux
+// core::settings::Settings { folder: PathBuf, usual: String, browser: String }: load(file) and save(file); a missing or broken file gives the defaults
+```
+
+- D12: `save` reads yt-dlp through `--progress-template` and `--print`, not by parsing its messages. Tried: a DASH link gives one series of lines per stream, with `info.vcodec` or `info.acodec` as `none`, then `[Merger]`; `--print` needs `--no-simulate --no-quiet`. The lines for the app are not shown in the log.
+- D13: Two jobs run at a time, in the order of the list; the others wait. A lookup is not a job and starts at once. Two rows with the same link never run together. A yt-dlp update waits until nothing runs, and nothing new starts until it is over.
+- D14: Settings holds the output folder (Downloads at first) and the browser to sign in with ("None" at first). The select in the top bar holds every quality and format of v1.0.0. All three are kept between starts in `<config_dir>/StreamStitch/settings.json`; the list is not.
+- D15: Headers are always repaired when they have padding, so the checkbox of v1.0.0 goes. Pairs of a folder with the same title get " (2)", " (3)": v1.0.0 let them overwrite each other. A link whose file is already there says so instead of "saved".
 
 ## Tasks
 
@@ -61,6 +99,9 @@ pub fn batch_merge(&Tools, &[CachePair], output_folder: &Path, &CancelToken, Emi
 - [x] T3 (S2, S4): packaging scripts, CI and release workflow. Worker. High risk (item 5).
 - [x] T4 (S1, S5): remove Tauri and the web frontend, update the docs. Inline.
 - [x] T5 (S6): the yt-dlp update button. Worker.
+- [ ] T6 (S7): the engine of D11, D12, D15, with tests. Worker.
+- [ ] T7 (S7): the window and its queue, D13 to D15, with tests. Worker.
+- [ ] T8 (S7): remove what the old window used, update the docs, check the whole. Inline.
 
 ## Log
 
@@ -80,3 +121,4 @@ pub fn batch_merge(&Tools, &[CachePair], output_folder: &Path, &CancelToken, Emi
 - L14: T5: 37 library and 17 UI tests. A real update from GitHub on this Mac went from a fake 2025.01.01 to 2026.12.12 in 3.8 s, a cancel at 20% left no file, and a second update found nothing to do. Not tried on Windows or Linux.
 - L15: The combination is drawn in `design/simpler-streamstitch/04-queue-of-threads.html`. Decisions in it that the user has not confirmed yet: "Save" starts at once in the usual quality while "Choose…" looks the link up first; two downloads run at a time; a failed row opens by itself with a likely fix.
 - L16: The native review of the update commit alone approved it. Done from its suggestions: a yt-dlp that hangs is given up after 60 s, Windows retries the replacement for 5 s, and the reason a new copy does not run is logged. Left: the signature of the checksum list is not verified, and a killed app can leave a temporary file.
+- L17 (user, on the combined board): "combinated UI looks great, lets implemen tit". Handed off: `04-queue-of-threads.html` is the chosen artboard, 01 to 03 are alternatives. The three choices of L15 are confirmed with it.
