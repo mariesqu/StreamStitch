@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=StreamStitch
+Comment=Download and merge video + audio streams from 1000+ sites
+Exec=streamstitch
+Icon=streamstitch
+Terminal=false
+Categories=AudioVideo;Video;

@@ -1,13 +1,31 @@
 name: Release
 
+# A v* tag makes a draft release with all the packages.
+# A manual run only keeps them as artifacts of the run.
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
-  build:
-    permissions:
-      contents: write
+  version:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check that the tag is the version in Cargo.toml
+        if: github.ref_type == 'tag'
+        run: |
+          version="$(cargo pkgid | sed 's/.*[#@]//')"
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME, but Cargo.toml has version $version"
+            exit 1
+          fi
+
+  package:
+    needs: version
     strategy:
       fail-fast: false
       matrix:
@@ -18,39 +36,60 @@ jobs:
             target: x86_64-apple-darwin
           - os: macos-latest
             target: aarch64-apple-darwin
+          # The oldest one: the app needs at least its glibc.
           - os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
-
     runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
     steps:
+      # Git on Windows would give the shell scripts CRLF line ends.
+      - if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
       - uses: actions/checkout@v4
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
 
-      - name: Install Linux dependencies
+      # The second line is what goes into the AppImage.
+      - name: Install Linux build packages
         if: runner.os == 'Linux'
         run: |
-          sudo apt update
-          sudo apt install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libfontconfig-dev libfreetype-dev \
+            libxkbcommon0 libxkbcommon-x11-0 libxcursor1 libxi6
 
-      - run: npm ci
+      - run: cargo install --locked cargo-packager@0.11.8
+      - if: runner.os == 'Linux'
+        run: cargo install --locked cargo-generate-rpm@0.21.1
 
-      - name: Download sidecar binaries
-        run: bash scripts/download-sidecars.sh ${{ matrix.target }}
+      - run: bash scripts/download-sidecars.sh ${{ matrix.target }}
+      - run: bash scripts/package.sh ${{ matrix.target }}
 
-      - uses: tauri-apps/tauri-action@v0
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - uses: actions/upload-artifact@v4
         with:
-          tagName: v__VERSION__
-          releaseName: "StreamStitch v__VERSION__"
-          releaseBody: "See the assets below to download StreamStitch for your platform."
-          releaseDraft: true
+          name: StreamStitch-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+
+  # One job, so that the builds do not race to create the release.
+  release:
+    if: github.event_name == 'push'
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          name: StreamStitch ${{ github.ref_name }}
+          body: See the assets below to download StreamStitch for your platform.
+          draft: true
           prerelease: false
-          args: --target ${{ matrix.target }}
+          files: dist/*
+          fail_on_unmatched_files: true
