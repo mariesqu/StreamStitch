@@ -38,7 +38,20 @@ export component MainWindow inherits Window {
                 alignment: center;
                 spacing: 16px;
                 padding-top: 4px;
-                Dot { label: "yt-dlp"; ok: App.ytdlp-found; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Dot {
+                        label: App.ytdlp-version == "" ? "yt-dlp" : "yt-dlp " + App.ytdlp-version;
+                        ok: App.ytdlp-found;
+                    }
+                    Btn {
+                        height: 22px;
+                        label: "Update yt-dlp";
+                        font-size: Theme.size-small;
+                        enabled: !App.processing && !App.scanning;
+                        clicked => { App.update-ytdlp(); }
+                    }
+                }
                 Dot { label: "FFmpeg"; ok: App.ffmpeg-found; }
             }
         }

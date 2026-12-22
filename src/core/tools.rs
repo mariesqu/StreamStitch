@@ -1,6 +1,10 @@
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
+use crate::core::error::AppError;
+use crate::core::process::CancelToken;
+use crate::core::version::Version;
+
 /// Where the external tools are. A tool found in `PATH` is its bare name, a
 /// bundled one is a full path.
 #[derive(Clone, Default)]
@@ -43,6 +47,37 @@ impl Tools {
             ffmpeg: find("ffmpeg"),
         }
     }
+
+    /// The newest yt-dlp that works: this one, or the copy in the folder for
+    /// updates. Takes seconds, since both are asked for their version.
+    pub fn newest_ytdlp(
+        &self,
+        updates: &Path,
+        cancel: &CancelToken,
+    ) -> Result<Option<(PathBuf, Version)>, AppError> {
+        let copy = Some(updated_ytdlp(updates)).filter(|copy| can_run(copy));
+        let mut newest: Option<(PathBuf, Version)> = None;
+        for tool in self.ytdlp.clone().into_iter().chain(copy) {
+            match Version::of(&tool, cancel) {
+                Ok(version) if newest.as_ref().is_none_or(|(_, best)| version > *best) => {
+                    newest = Some((tool, version));
+                }
+                Err(AppError::Cancelled) => return Err(AppError::Cancelled),
+                Ok(_) | Err(_) => {}
+            }
+        }
+        Ok(newest)
+    }
+}
+
+/// Where updates go. Never the folder of the bundled tools, which is
+/// `%LOCALAPPDATA%\StreamStitch\bin` with the Windows setup.exe.
+pub fn updates_folder() -> Option<PathBuf> {
+    Some(dirs::data_local_dir()?.join("StreamStitch").join("updates"))
+}
+
+pub(crate) fn updated_ytdlp(updates: &Path) -> PathBuf {
+    updates.join(format!("yt-dlp{}", std::env::consts::EXE_SUFFIX))
 }
 
 pub(crate) fn is_bundled(tool: &Path) -> bool {

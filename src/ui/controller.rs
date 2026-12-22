@@ -12,7 +12,10 @@ use streamstitch::core::cache_scanner::{scan, CachePair};
 use streamstitch::core::error::AppError;
 use streamstitch::core::process::CancelToken;
 use streamstitch::core::tools::Tools;
-use streamstitch::engine::{self, BatchResult, DownloadOptions, Event, MergeOptions};
+use streamstitch::core::version::Version;
+use streamstitch::engine::{
+    self, BatchResult, DownloadOptions, Event, MergeOptions, Update, UpdateOptions,
+};
 
 use super::{App, LineKind, LogLine, MainWindow, Tab};
 
@@ -21,12 +24,15 @@ enum Message {
     Engine(Event),
     Finished(Result<Done, AppError>),
     Scanned(PathBuf, Result<Vec<CachePair>, AppError>),
+    /// The yt-dlp to use, found by the check at the start.
+    Checked(PathBuf, Version),
 }
 
 enum Done {
     Download,
     Merge { size_mb: f64 },
     Batch(BatchResult),
+    Update(Update),
 }
 
 struct Job {
@@ -51,7 +57,10 @@ impl Outbox {
 
 pub struct Controller {
     window: Weak<MainWindow>,
-    tools: Tools,
+    tools: RefCell<Tools>,
+    /// `None` when there is no folder for them.
+    updates: Option<UpdateOptions>,
+    check: RefCell<Option<Job>>,
     log: Rc<VecModel<LogLine>>,
     pairs: RefCell<Vec<CachePair>>,
     job: RefCell<Option<Job>>,
@@ -65,12 +74,15 @@ impl Controller {
     pub fn new(
         window: &MainWindow,
         tools: Tools,
+        updates: Option<UpdateOptions>,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Rc<Self> {
         let (sender, inbox) = channel();
         let controller = Rc::new(Self {
             window: window.as_weak(),
-            tools,
+            tools: RefCell::new(tools),
+            updates,
+            check: RefCell::default(),
             log: Rc::default(),
             pairs: RefCell::default(),
             job: RefCell::default(),
@@ -82,8 +94,8 @@ impl Controller {
         });
 
         let app = window.global::<App>();
-        app.set_ytdlp_found(controller.tools.ytdlp.is_some());
-        app.set_ffmpeg_found(controller.tools.ffmpeg.is_some());
+        app.set_ytdlp_found(controller.tools.borrow().ytdlp.is_some());
+        app.set_ffmpeg_found(controller.tools.borrow().ffmpeg.is_some());
         app.set_log(ModelRc::from(Rc::clone(&controller.log)));
 
         let on = |action: fn(&Self)| {
@@ -97,9 +109,11 @@ impl Controller {
         app.on_start(on(Self::start));
         app.on_cancel(on(Self::cancel));
         app.on_scan(on(Self::scan));
+        app.on_update_ytdlp(on(Self::update_ytdlp));
         app.on_paste_url(on(Self::paste_url));
         app.on_copy_log(on(Self::copy_log));
         app.on_drain(on(Self::drain));
+        controller.check_ytdlp();
         controller
     }
 
@@ -116,10 +130,37 @@ impl Controller {
 
     /// Stop what is running, so that no child outlives the app.
     pub fn shut_down(&self) {
-        if let Some(job) = self.job.take() {
+        let jobs = [self.job.take(), self.check.take()];
+        for job in jobs.iter().flatten() {
             job.cancel.cancel();
+        }
+        for job in jobs.into_iter().flatten() {
             let _ = job.thread.join();
         }
+    }
+
+    /// Finds out which yt-dlp is the newest, while the app can be used: each
+    /// one takes seconds to say its version.
+    fn check_ytdlp(&self) {
+        let Some(updates) = &self.updates else {
+            return;
+        };
+        let cancel = CancelToken::default();
+        let (tools, folder) = (self.tools.borrow().clone(), updates.folder.clone());
+        let (token, outbox) = (cancel.clone(), self.outbox.clone());
+        let thread = std::thread::spawn(move || {
+            if let Ok(Some((ytdlp, version))) = tools.newest_ytdlp(&folder, &token) {
+                outbox.send(Message::Checked(ytdlp, version));
+            }
+        });
+        self.check.replace(Some(Job { cancel, thread }));
+    }
+
+    /// From the next job on.
+    fn use_ytdlp(&self, app: &App, ytdlp: PathBuf, version: &Version) {
+        self.tools.borrow_mut().ytdlp = Some(ytdlp);
+        app.set_ytdlp_found(true);
+        app.set_ytdlp_version(version.to_string().into());
     }
 
     fn start(&self) {
@@ -189,6 +230,21 @@ impl Controller {
         });
     }
 
+    fn update_ytdlp(&self) {
+        self.with_app(|app| {
+            if app.get_processing() || app.get_scanning() {
+                return;
+            }
+            self.log.clear();
+            let Some(options) = self.updates.clone() else {
+                return self.add_line("Error: This system has no folder for application data.");
+            };
+            self.run(app, "Updating yt-dlp...", move |tools, cancel, emit| {
+                engine::update_ytdlp(tools, &options, cancel, emit).map(Done::Update)
+            });
+        });
+    }
+
     fn run(
         &self,
         app: &App,
@@ -200,7 +256,8 @@ impl Controller {
         app.set_processing(true);
 
         let cancel = CancelToken::default();
-        let (tools, token, outbox) = (self.tools.clone(), cancel.clone(), self.outbox.clone());
+        let tools = self.tools.borrow().clone();
+        let (token, outbox) = (cancel.clone(), self.outbox.clone());
         let thread = std::thread::spawn(move || {
             let result = work(&tools, &token, &|event| outbox.send(Message::Engine(event)));
             outbox.send(Message::Finished(result));
@@ -209,7 +266,7 @@ impl Controller {
     }
 
     fn cancel(&self) {
-        if self.is_cancelled() {
+        if is_cancelled(&self.job) {
             return;
         }
         if let Some(job) = &*self.job.borrow() {
@@ -217,11 +274,6 @@ impl Controller {
             self.add_line("Operation cancelled by user.");
             self.with_app(|app| app.set_status("Cancelled".into()));
         }
-    }
-
-    fn is_cancelled(&self) -> bool {
-        let job = self.job.borrow();
-        job.as_ref().is_some_and(|job| job.cancel.is_cancelled())
     }
 
     fn scan(&self) {
@@ -270,12 +322,18 @@ impl Controller {
                 Message::Engine(event) => self.show(app, event),
                 Message::Finished(result) => self.finish(app, result),
                 Message::Scanned(folder, found) => self.show_pairs(app, &folder, found),
+                Message::Checked(ytdlp, version) => {
+                    // Older news than an update.
+                    if !is_cancelled(&self.check) {
+                        self.use_ytdlp(app, ytdlp, &version);
+                    }
+                }
             });
         }
     }
 
     fn show(&self, app: &App, event: Event) {
-        if self.is_cancelled() {
+        if is_cancelled(&self.job) {
             return; // sent before the worker noticed
         }
         match event {
@@ -288,6 +346,7 @@ impl Controller {
                 }
                 app.set_status(status.into());
             }
+            Event::UpdateProgress { percent } => app.set_progress(percent as f32),
             Event::BatchProgress {
                 current,
                 total,
@@ -314,6 +373,19 @@ impl Controller {
                 format!("\nDone: {ok} OK, {failed} failed"),
                 format!("Batch done: {ok} OK, {failed} failed"),
             ),
+            Ok(Done::Update(update)) => {
+                if let Some(check) = &*self.check.borrow() {
+                    check.cancel.cancel();
+                }
+                let version = &update.version;
+                let status = if update.updated {
+                    format!("yt-dlp updated to {version}")
+                } else {
+                    format!("yt-dlp is up to date ({version})")
+                };
+                self.use_ytdlp(app, update.ytdlp, version);
+                (format!("\n{status}"), status)
+            }
             // `cancel` has already said so.
             Err(AppError::Cancelled) => (String::new(), "Cancelled".into()),
             Err(e) => (format!("Error: {e}"), "Error".into()),
@@ -363,6 +435,11 @@ impl Controller {
             f(&window.global::<App>());
         }
     }
+}
+
+fn is_cancelled(job: &RefCell<Option<Job>>) -> bool {
+    let job = job.borrow();
+    job.as_ref().is_some_and(|job| job.cancel.is_cancelled())
 }
 
 fn kind(line: &str) -> LineKind {

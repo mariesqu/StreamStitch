@@ -9,6 +9,8 @@ export global App {
     in-out property <Tab> tab: Tab.download;
 
     in property <bool> ytdlp-found;
+    // Empty until yt-dlp has said it.
+    in property <string> ytdlp-version;
     in property <bool> ffmpeg-found;
 
     in property <bool> processing;
@@ -37,6 +39,7 @@ export global App {
     callback start();
     callback cancel();
     callback scan();
+    callback update-ytdlp();
     callback paste-url();
     callback copy-log();
     callback browse-download-folder();

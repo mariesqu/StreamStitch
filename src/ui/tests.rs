@@ -7,10 +7,13 @@ use std::time::{Duration, Instant};
 
 use slint::{ComponentHandle, Model};
 use streamstitch::core::tools::Tools;
+use streamstitch::engine::UpdateOptions;
 
 use super::controller::Controller;
 use super::headless::{click, init, picture, press, save_picture, settle};
 use super::{App, LineKind, MainWindow, Tab};
+#[cfg(unix)]
+use crate::test_server::{fake_ytdlp, Release, Server};
 
 struct Ui {
     window: MainWindow,
@@ -18,11 +21,16 @@ struct Ui {
 }
 
 impl Ui {
+    /// Without updates, so that nothing runs before a test asks for it.
     fn new(tools: Tools) -> Self {
+        Self::with_updates(tools, None)
+    }
+
+    fn with_updates(tools: Tools, updates: Option<UpdateOptions>) -> Self {
         init();
         let window = MainWindow::new().unwrap();
         // The tests drain the messages themselves.
-        let controller = Controller::new(&window, tools, || ());
+        let controller = Controller::new(&window, tools, updates, || ());
         window.show().unwrap();
         settle();
         Self { window, controller }
@@ -283,13 +291,187 @@ fn a_scan_that_finds_nothing_says_so() {
     assert!(ui.log()[1].starts_with("Error: File not found: "));
 }
 
+/// An app whose bundled yt-dlp is 2026.1.1, and its folder for updates.
+#[cfg(unix)]
+fn updatable(dir: &Path, server: &Server) -> (Ui, std::path::PathBuf) {
+    let folder = dir.join("updates");
+    let tools = Tools {
+        ytdlp: script(dir, "yt-dlp", &fake_ytdlp("2026.01.01")),
+        ffmpeg: None,
+    };
+    let updates = UpdateOptions {
+        releases_url: server.url.clone(),
+        folder: folder.clone(),
+    };
+    (Ui::with_updates(tools, Some(updates)), folder)
+}
+
+/// The middle of the button in the header, in a window of 800 by 700.
+#[cfg(unix)]
+const UPDATE_BUTTON: (f32, f32) = (440.0, 72.0);
+
+#[cfg(unix)]
+#[test]
+fn the_button_updates_ytdlp() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = Server::start(Release::new("2026.12.12"));
+    let (ui, folder) = updatable(dir.path(), &server);
+    let app = ui.app();
+
+    // The check at the start blocks nothing.
+    assert_eq!(app.get_ytdlp_version(), "");
+    assert!(app.get_ytdlp_found());
+    assert!(!app.get_processing());
+    ui.wait_until(|app| app.get_ytdlp_version() == "2026.01.01");
+    assert_eq!(app.get_status(), "Ready");
+    assert_eq!(ui.log(), [""; 0]);
+    assert_eq!(server.requests(), [""; 0]);
+
+    // Not while something else runs.
+    picture(800, 700);
+    let (x, y) = UPDATE_BUTTON;
+    app.set_scanning(true);
+    click(&ui.window, x, y);
+    app.invoke_update_ytdlp();
+    assert!(!app.get_processing());
+    app.set_scanning(false);
+
+    click(&ui.window, x, y);
+    assert!(app.get_processing());
+    assert_eq!(app.get_status(), "Updating yt-dlp...");
+    ui.wait_until(|app| !app.get_processing());
+    assert_eq!(app.get_status(), "yt-dlp updated to 2026.12.12");
+    assert_eq!(ui.log().last().unwrap(), "\nyt-dlp updated to 2026.12.12");
+    assert_eq!(app.get_ytdlp_version(), "2026.12.12");
+    assert_eq!(app.get_progress(), -1.0);
+
+    app.set_url("https://example.com/v".into());
+    app.set_download_folder("/tmp".into());
+    ui.start_and_finish();
+    assert_eq!(app.get_status(), "Download complete!");
+    assert!(folder.join("yt-dlp.args").exists());
+    assert!(!dir.path().join("yt-dlp.args").exists());
+
+    app.invoke_update_ytdlp();
+    ui.wait_until(|app| !app.get_processing());
+    assert_eq!(app.get_status(), "yt-dlp is up to date (2026.12.12)");
+}
+
+#[cfg(unix)]
+#[test]
+fn an_earlier_update_is_used_after_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let updates = dir.path().join("updates");
+    std::fs::create_dir(&updates).unwrap();
+    script(&updates, "yt-dlp", &fake_ytdlp("2026.02.02"));
+    let server = Server::start(Release::new("2026.12.12"));
+    let (ui, _) = updatable(dir.path(), &server);
+    ui.wait_until(|app| app.get_ytdlp_version() == "2026.02.02");
+
+    ui.app().set_url("https://example.com/v".into());
+    ui.app().set_download_folder("/tmp".into());
+    ui.start_and_finish();
+    assert!(updates.join("yt-dlp.args").exists());
+}
+
+/// The check at the start may be slower than an update.
+#[cfg(unix)]
+#[test]
+fn a_late_check_does_not_undo_an_update() {
+    let dir = tempfile::tempdir().unwrap();
+    let updates = dir.path().join("updates");
+    std::fs::create_dir(&updates).unwrap();
+    // Only the first one to ask has to wait.
+    let old = r#"if mkdir "$0.asked" 2>/dev/null; then
+            while [ ! -e "$0.go" ]; do sleep 0.05; done
+        fi
+        echo 2026.02.02"#;
+    script(&updates, "yt-dlp", old);
+    let server = Server::start(Release::new("2026.12.12"));
+    let (ui, _) = updatable(dir.path(), &server);
+    ui.wait_until(|_| updates.join("yt-dlp.asked").exists());
+
+    ui.app().invoke_update_ytdlp();
+    ui.wait_until(|app| !app.get_processing());
+    std::fs::write(updates.join("yt-dlp.go"), "").unwrap();
+    let start = Instant::now();
+    ui.wait_until(|_| start.elapsed() > Duration::from_millis(1500));
+    assert_eq!(ui.app().get_ytdlp_version(), "2026.12.12");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_or_cancelled_update_is_shown() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut release = Release::new("2026.12.12");
+    release.broken = Some("/latest");
+    let server = Server::start(release);
+    let (ui, _) = updatable(dir.path(), &server);
+    let app = ui.app();
+    app.invoke_update_ytdlp();
+    ui.wait_until(|app| !app.get_processing());
+    assert_eq!(app.get_status(), "Error");
+    let last = app.get_log().iter().last().unwrap();
+    assert!(last.text.starts_with("Error: Could not get http://"));
+    assert!(last.kind == LineKind::Bad);
+
+    let mut release = Release::new("2026.12.12");
+    release.stall = true;
+    let server = Server::start(release);
+    let (ui, folder) = updatable(dir.path(), &server);
+    let app = ui.app();
+    app.invoke_update_ytdlp();
+    ui.wait_until(|app| app.get_progress() > 0.0);
+    assert_eq!(app.get_status(), "Updating yt-dlp...");
+    app.invoke_cancel();
+    ui.wait_until(|app| !app.get_processing());
+    assert_eq!(app.get_status(), "Cancelled");
+    assert_eq!(app.get_ytdlp_version(), "2026.01.01");
+    assert_eq!(std::fs::read_dir(folder).unwrap().count(), 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn closing_the_app_stops_the_version_check() {
+    let dir = tempfile::tempdir().unwrap();
+    let tools = Tools {
+        ytdlp: script(dir.path(), "yt-dlp", "echo $$ > \"$0.pid\"; sleep 60"),
+        ffmpeg: None,
+    };
+    let updates = UpdateOptions {
+        releases_url: String::new(),
+        folder: dir.path().join("updates"),
+    };
+    let ui = Ui::with_updates(tools, Some(updates));
+    let pid_file = dir.path().join("yt-dlp.pid");
+    ui.wait_until(|_| std::fs::read_to_string(&pid_file).is_ok_and(|pid| pid.ends_with('\n')));
+    let start = Instant::now();
+    ui.controller.shut_down();
+    assert!(start.elapsed() < Duration::from_secs(5));
+    let pid = std::fs::read_to_string(&pid_file).unwrap();
+    let alive = unsafe { libc::kill(pid.trim().parse().unwrap(), 0) == 0 };
+    assert!(!alive);
+}
+
+#[test]
+fn an_update_needs_a_folder() {
+    let ui = Ui::new(Tools::default());
+    ui.app().invoke_update_ytdlp();
+    assert_eq!(
+        ui.log(),
+        ["Error: This system has no folder for application data."]
+    );
+    assert!(!ui.app().get_processing());
+}
+
 #[test]
 fn tabs_work_with_mouse_and_keyboard() {
     let ui = Ui::new(Tools::default());
     picture(800, 700);
     click(&ui.window, 400.0, 120.0);
     assert!(ui.app().get_tab() == Tab::Merge);
-    // The first stop of the keyboard is the first tab.
+    // The keyboard stops at the update button, then at the first tab.
+    press(&ui.window, slint::platform::Key::Tab);
     press(&ui.window, slint::platform::Key::Tab);
     press(&ui.window, " ");
     assert!(ui.app().get_tab() == Tab::Download);
@@ -323,6 +505,8 @@ fn pictures() {
         ffmpeg: None,
     });
     let app = ui.app();
+    app.set_ytdlp_version("2026.12.12".into());
+    save_picture(&picture(700, 700), &folder.join("download-narrow.png"));
     save_picture(&picture(800, 700), &folder.join("download.png"));
     app.set_tab(Tab::Merge);
     app.invoke_start();

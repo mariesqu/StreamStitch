@@ -115,6 +115,21 @@ Use this to merge all videos in a bilibili cache folder at once.
 
 ---
 
+### Update yt-dlp
+
+yt-dlp is the part that knows the websites, and it changes more often than StreamStitch. Click **Update yt-dlp** at the top of the window to get its latest version. The next download uses it, with no restart. The version in use is shown next to the button.
+
+The update comes from [yt-dlp's releases on GitHub](https://github.com/yt-dlp/yt-dlp/releases) and is checked before it is used. If anything goes wrong, or you cancel, the version you had stays in use. FFmpeg is not updated.
+
+The new yt-dlp is a copy of its own, and the installed app is not changed:
+- **Windows:** `%LOCALAPPDATA%\StreamStitch\updates\yt-dlp.exe`
+- **macOS:** `~/Library/Application Support/StreamStitch/updates/yt-dlp`
+- **Linux:** `~/.local/share/StreamStitch/updates/yt-dlp`
+
+StreamStitch uses this copy or the one it came with, whichever is newer. Uninstalling StreamStitch leaves the copy: delete that folder to remove it.
+
+---
+
 ## Supported websites
 
 StreamStitch works with any site that yt-dlp supports — that's over 1,000 websites, including:
@@ -131,7 +146,7 @@ Full list: [yt-dlp supported sites](https://github.com/yt-dlp/yt-dlp/blob/master
 
 ### "yt-dlp not found" or "FFmpeg not found"
 
-Both tools are bundled inside the installer and should work automatically. If you see this error, try reinstalling StreamStitch. Make sure you downloaded the correct version for your operating system.
+Both tools are bundled inside the installer and should work automatically. If you see this error, try reinstalling StreamStitch. For yt-dlp, **Update yt-dlp** also installs it. Make sure you downloaded the correct version for your operating system.
 
 ### Bilibili 1080p shows low quality or fails
 
@@ -155,7 +170,7 @@ This removes the quarantine flag macOS adds to unsigned apps downloaded from the
 
 ### Download is slow or a site stopped working
 
-yt-dlp (the download engine) releases frequent updates to keep up with site changes. Future versions of StreamStitch will include auto-update for yt-dlp.
+Websites change, and yt-dlp (the download engine) releases frequent updates to keep up. Click **Update yt-dlp** at the top of the window, then try again. See [Update yt-dlp](#update-yt-dlp).
 
 ---
 
