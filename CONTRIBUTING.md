@@ -28,19 +28,31 @@ Open an issue with the label `enhancement`. Describe what you'd like and why it 
 
 ### Prerequisites
 
-- [Rust](https://rustup.rs/) (stable)
-- [Node.js](https://nodejs.org/) 18+
-- [Tauri CLI prerequisites](https://tauri.app/start/prerequisites/) for your OS
+- [Rust](https://rustup.rs/) (stable, 1.95 or later)
+- **Linux only:** the packages that `.github/workflows/build.yml` installs
 
 ### Setup
 
 ```bash
 git clone https://github.com/mariesqu/StreamStitch-.git
 cd StreamStitch-
-npm install
+cargo run
 ```
 
-Download sidecar binaries for your platform:
+A development build uses the `yt-dlp` and `ffmpeg` on your `PATH`.
+
+### Building the installers
+
+Install the packagers, once:
+
+```bash
+cargo install --locked cargo-packager@0.11.8
+cargo install --locked cargo-generate-rpm@0.21.1   # Linux only
+```
+
+On Linux, also install the packages that `.github/workflows/release.yml` installs: some of them go into the AppImage.
+
+Then download the tools that go into the installers, for your platform:
 
 ```bash
 bash scripts/download-sidecars.sh x86_64-pc-windows-msvc   # Windows
@@ -49,29 +61,36 @@ bash scripts/download-sidecars.sh aarch64-apple-darwin       # macOS Apple Silic
 bash scripts/download-sidecars.sh x86_64-unknown-linux-gnu  # Linux
 ```
 
-### Running in dev mode
+Last, build the packages with the same target. They end up in `dist/`:
 
 ```bash
-npm run tauri dev
+bash scripts/package.sh aarch64-apple-darwin
 ```
 
 ### Running tests
 
 ```bash
-cd src-tauri && cargo test
+cargo test
+```
+
+To look at the window without starting the app:
+
+```bash
+mkdir -p target/pictures
+PICTURES=target/pictures cargo test --bin streamstitch pictures -- --ignored
 ```
 
 ### Code style
 
-- **Rust:** `cargo clippy` must pass with no warnings
-- **TypeScript:** Follow the existing patterns (SolidJS signals, typed IPC wrappers)
+- `cargo fmt` and `cargo clippy --all-targets` must pass with no warnings
+- **Slint:** colours and text sizes come from `theme.slint`; components never name their own
 - No additional dependencies without discussion — keep the bundle lean
 
 ### Pull request checklist
 
 - [ ] `cargo test` passes
 - [ ] `cargo clippy` has no warnings
-- [ ] `npm run build` succeeds
+- [ ] `cargo fmt --check` passes
 - [ ] Changes are scoped to the described purpose (no unrelated refactors)
 
 ---
@@ -79,14 +98,12 @@ cd src-tauri && cargo test
 ## Project structure
 
 ```
-src/                    # SolidJS frontend
-  components/           # UI components
-  lib/                  # Store, types, Tauri IPC wrappers
-src-tauri/src/          # Rust backend
-  commands/             # Tauri command handlers (IPC endpoints)
-  m4s.rs                # Bilibili M4S header repair
-  process.rs            # Subprocess management (yt-dlp, ffmpeg)
-  cache_scanner.rs      # Bilibili cache directory walker
+src/core/               # M4S repair, cache scanner, tool lookup, child processes
+src/engine/             # Download, merge and batch merge; no user interface code
+src/ui/                 # The window: controller, file dialogs, tests
+src/ui/slint/           # Its layout, controls and theme
+resources/icons/        # App icons
+packaging/              # Installer templates
 legacy/                 # Original Python/Tkinter prototype
 scripts/                # Build helper scripts
 ```

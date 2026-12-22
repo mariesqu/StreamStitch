@@ -42,19 +42,19 @@ pub fn merge(&Tools, &MergeOptions, &CancelToken, Emit) -> Result<f64 /* MB */, 
 pub fn batch_merge(&Tools, &[CachePair], output_folder: &Path, &CancelToken, Emit) -> Result<BatchResult { ok: u32, failed: u32 }, AppError>;
 ```
 
-- D1: Tools are looked up in this order: `bin/` next to the exe (Windows), `../Resources/bin/` (macOS app), `../lib/streamstitch/bin/` (deb, rpm, AppImage), then `PATH`. Names: `yt-dlp`, `ffmpeg`, with `.exe` on Windows.
+- D1: Tools are looked up in this order: `bin/` next to the exe (Windows), `../Resources/bin/` (macOS app), `../libexec/streamstitch/bin/` (deb, rpm, AppImage), then `PATH`. Names: `yt-dlp`, `ffmpeg`, with `.exe` on Windows.
 - D2: yt-dlp gets `--ffmpeg-location <path>` when ffmpeg was found bundled, since it is no longer on `PATH`.
 - D3: Cancel stops the whole process tree (yt-dlp is a PyInstaller file that starts a child): a process group on Unix, `taskkill /T /F` on Windows. A cancel always returns `AppError::Cancelled`, also from a batch.
 - D4: Children get no stdin (ffmpeg reads it) and no console window on Windows.
 - D5: The MSI keeps the UpgradeCode Tauri derived, `8EC3F608-5145-51A8-8DB1-3EE2CBB623C4` (UUIDv5 DNS of `StreamStitch.exe.app.x64`), so it replaces v1.0.0. The NSIS installer keeps product name `StreamStitch` and publisher `streamstitch` for the same reason. cargo-packager derives another code, so it needs a WiX template.
-- D6: Tools are packaged as resources in `bin/`, not as external binaries: the deb must not own `/usr/bin/ffmpeg`. yt-dlp must never be stripped (it breaks PyInstaller files).
+- D6: Tools are packaged in a `bin/` of their own, not as external binaries: the deb must not own `/usr/bin/ffmpeg`. On Linux they are not under `usr/lib` either, where linuxdeploy sets the rpath of every program. yt-dlp must never be stripped (it breaks PyInstaller files).
 
 ## Tasks
 
 - [x] T1 (S1, S3, S4): core and engine in the root crate, with tests. Worker.
 - [x] T2 (S1, S3): Slint UI and its wiring, with headless tests. Inline.
-- [ ] T3 (S2, S4): packaging scripts, CI and release workflow. Worker. High risk (item 5).
-- [ ] T4 (S1, S5): remove Tauri and the web frontend, update the docs. Inline.
+- [x] T3 (S2, S4): packaging scripts, CI and release workflow. Worker. High risk (item 5).
+- [x] T4 (S1, S5): remove Tauri and the web frontend, update the docs. Inline.
 
 ## Log
 
@@ -62,3 +62,8 @@ pub fn batch_merge(&Tools, &[CachePair], output_folder: &Path, &CancelToken, Emi
 - L2 (user, choosing an option): "Port it, keep all platforms (Recommended)": "Work on a branch; keep Windows, macOS and Linux, including new packaging for each"
 - L3: T1 and T2 checked: 26 engine and 11 UI tests pass. With only the bundled macOS tools and a bare PATH, the UI code downloaded an mp4 and an mp3 from a local server and merged two padded m4s pairs with Chinese titles; ffprobe confirms the streams. The app starts and opens its window; its look was checked only in the software-rendered pictures, since the screen tool has no macOS permission.
 - L4: Added to v1.0.0 behaviour: a missing output folder is an error (it used to write to `/`), and a "Copy log" button, since the log can now be selected only line by line.
+- L5: T3: the aarch64 dmg was built, mounted and checked. The x64 dmg, setup.exe, msi, deb, rpm and AppImage were not built and the workflows have not run: run release.yml by hand before tagging.
+- L6: evermeet.cx answers 410 since its endpoint was closed, so both macOS targets take ffmpeg from ffmpeg.martin-riedl.de.
+- L8: An independent check found: the browser list showed "Chrome" again after a tab switch while another browser was in use (fixed, with a test); linuxdeploy would have changed the tools in `usr/lib` and stopped the Linux build (confirmed in its source, moved to `usr/libexec`). Prebuilt Skia archives exist for the feature sets of all four targets.
+- L9: Differences from v1.0.0 kept on purpose, besides L4: a batch with 0 failures is green, not red; Start and Scan are off while the other runs; `--` before the URL; pasted URLs and folders are trimmed; a second Cancel logs nothing; output that is not UTF-8 is shown, not dropped; closing the app stops the job; secondary buttons are brighter; the window is not centred explicitly.
+- L10: The tag v1.0.0 exists, so a release needs a new version in Cargo.toml and in the file names of the README.

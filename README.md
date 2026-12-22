@@ -48,6 +48,8 @@ StreamStitch ships as a single installer — no Python, no command line, no extr
 3. Open the `.dmg` and drag StreamStitch to your Applications folder
 4. On first launch, right-click the app → **Open** (macOS Gatekeeper will ask for confirmation the first time)
 
+> StreamStitch needs macOS 12 (Monterey) or later.
+
 > **Not sure which Mac you have?** Click the Apple menu → "About This Mac". If it says "Apple M1/M2/M3" download the `aarch64` version. Otherwise download `x64`.
 
 ### Linux
@@ -170,8 +172,8 @@ StreamStitch:
 
 ## Built with
 
-- **[Tauri](https://tauri.app/)** — native desktop app framework (Rust + web UI)
-- **[SolidJS](https://solidjs.com/)** — reactive frontend framework
+- **[Rust](https://www.rust-lang.org/)** — the whole app, in one native program
+- **[Slint](https://slint.dev/)** — the native user interface, with no browser inside
 - **[yt-dlp](https://github.com/yt-dlp/yt-dlp)** — the download engine powering 1000+ sites
 - **[FFmpeg](https://ffmpeg.org/)** — video/audio processing engine
 
@@ -202,5 +204,7 @@ This project is not affiliated with bilibili, YouTube, or any other platform.
 ## License
 
 MIT License — see [LICENSE](LICENSE) for details.
+
+The user interface is made with [Slint](https://slint.dev/), used under its royalty-free license.
 
 Both **yt-dlp** (Unlicense) and **FFmpeg** (GPL/LGPL) are bundled in the installer. FFmpeg source code is available at [ffmpeg.org](https://ffmpeg.org/).
