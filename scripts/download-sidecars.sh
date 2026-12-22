@@ -42,12 +42,15 @@ YTDLP="$BIN_DIR/yt-dlp$EXE"
 FFMPEG="$BIN_DIR/ffmpeg$EXE"
 mkdir -p "$BIN_DIR"
 
-WORK="$(mktemp -d)"
+# On the same disk as the final files, so that moving them is all or nothing.
+WORK="$(mktemp -d "$BIN_DIR/.download.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
 
 fetch() { # fetch <url> <file>
   echo "Downloading $1"
-  curl -fL --retry 3 --silent --show-error -o "$2" "$1"
+  # Gives up on a connection that stalls for a minute.
+  curl -fL --retry 3 --connect-timeout 30 --speed-limit 1000 --speed-time 60 \
+    --silent --show-error -o "$2" "$1"
 }
 
 # Files are moved into place only when complete, so an interrupted run is
