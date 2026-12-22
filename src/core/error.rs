@@ -17,6 +17,9 @@ pub enum AppError {
     #[error("Operation cancelled")]
     Cancelled,
 
+    #[error("This video needs you to be signed in")]
+    SignInNeeded,
+
     #[error("IO error: {0}")]
     Io(#[from] std::io::Error),
 

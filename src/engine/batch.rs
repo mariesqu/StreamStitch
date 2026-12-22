@@ -74,7 +74,7 @@ pub fn batch_merge(
     Ok(result)
 }
 
-fn safe_name(title: &str) -> String {
+pub(super) fn safe_name(title: &str) -> String {
     title
         .chars()
         .map(|c| match c {

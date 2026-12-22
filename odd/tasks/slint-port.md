@@ -88,7 +88,7 @@ pub fn needs_repair(path: &Path) -> bool; // the header has padding
 ```
 
 - D12: `save` reads yt-dlp through `--progress-template` and `--print`, not by parsing its messages. Tried: a DASH link gives one series of lines per stream, with `info.vcodec` or `info.acodec` as `none`, then `[Merger]`; `--print` needs `--no-simulate --no-quiet`. The lines for the app are not shown in the log.
-- D13: Two jobs run at a time, in the order of the list; the others wait. A lookup is not a job and starts at once. Two rows with the same link never run together. A yt-dlp update waits until nothing runs, and nothing new starts until it is over.
+- D13: Two jobs run at a time, in the order in which they were added (new rows show on top); the others wait. A lookup is not a job and starts at once. Two rows with the same link never run together. A yt-dlp update waits until nothing runs, and nothing new starts until it is over.
 - D14: Settings holds the output folder (Downloads at first) and the browser to sign in with ("None" at first). The select in the top bar holds every quality and format of v1.0.0. All three are kept between starts in `<config_dir>/StreamStitch/settings.json`; the list is not.
 - D15: Headers are always repaired when they have padding, so the checkbox of v1.0.0 goes. Pairs of a folder with the same title get " (2)", " (3)": v1.0.0 let them overwrite each other. A link whose file is already there says so instead of "saved".
 
@@ -99,7 +99,7 @@ pub fn needs_repair(path: &Path) -> bool; // the header has padding
 - [x] T3 (S2, S4): packaging scripts, CI and release workflow. Worker. High risk (item 5).
 - [x] T4 (S1, S5): remove Tauri and the web frontend, update the docs. Inline.
 - [x] T5 (S6): the yt-dlp update button. Worker.
-- [ ] T6 (S7): the engine of D11, D12, D15, with tests. Worker.
+- [x] T6 (S7): the engine of D11, D12, D15, with tests. Worker.
 - [ ] T7 (S7): the window and its queue, D13 to D15, with tests. Worker.
 - [ ] T8 (S7): remove what the old window used, update the docs, check the whole. Inline.
 
@@ -122,3 +122,4 @@ pub fn needs_repair(path: &Path) -> bool; // the header has padding
 - L15: The combination is drawn in `design/simpler-streamstitch/04-queue-of-threads.html`. Decisions in it that the user has not confirmed yet: "Save" starts at once in the usual quality while "Choose…" looks the link up first; two downloads run at a time; a failed row opens by itself with a likely fix.
 - L16: The native review of the update commit alone approved it. Done from its suggestions: a yt-dlp that hangs is given up after 60 s, Windows retries the replacement for 5 s, and the reason a new copy does not run is logged. Left: the signature of the checksum list is not verified, and a killed app can leave a temporary file.
 - L17 (user, on the combined board): "combinated UI looks great, lets implemen tit". Handed off: `04-queue-of-threads.html` is the chosen artboard, 01 to 03 are alternatives. The three choices of L15 are confirmed with it.
+- L18: T6: 72 library tests. With the bundled tools and a local DASH link: lookup, usual pick, chosen 360p with English, audio only, already there, cancel, a 404 and a join with a padded header all behaved. yt-dlp keeps a file with the same name whatever its quality, so a chosen version is named with its height and language. Left: a playlist in which one video fails is reported as failed, although the others were saved; a cancelled download leaves its `.part` files.

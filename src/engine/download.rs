@@ -2,7 +2,8 @@ use std::ffi::OsString;
 
 use crate::core::error::AppError;
 use crate::core::process::{self, CancelToken, Source};
-use crate::core::tools::{is_bundled, Tools};
+use crate::core::tools::Tools;
+use crate::engine::ytdlp::{self, add};
 use crate::engine::{Emit, Event};
 
 #[derive(Debug, Clone)]
@@ -46,50 +47,15 @@ pub fn download(
 }
 
 fn arguments(tools: &Tools, options: &DownloadOptions) -> Vec<OsString> {
-    let mut args: Vec<OsString> = Vec::new();
-    let mut add = |new: &[&str]| args.extend(new.iter().map(OsString::from));
-
+    let mut args = Vec::new();
     let folder = options.output_dir.replace('\\', "/");
-    add(&["-o", &format!("{folder}/%(title)s.%(ext)s")]);
+    add(&mut args, &["-o", &format!("{folder}/%(title)s.%(ext)s")]);
 
-    if options.format == "mp3" {
-        add(&["-x", "--audio-format", "mp3"]);
-    } else {
-        let height = &options.quality;
-        if height == "best" {
-            add(&["-f", "bv*+ba/b"]);
-        } else {
-            add(&[
-                "-f",
-                &format!("bv*[height<={height}]+ba/b[height<={height}]"),
-            ]);
-        }
-        add(&["--merge-output-format", &options.format]);
-    }
-
-    if let Some(browser) = &options.cookie_browser {
-        add(&["--cookies-from-browser", browser]);
-    }
-
-    // yt-dlp finds the one in PATH by itself.
-    if let Some(ffmpeg) = tools.ffmpeg.as_deref().filter(|f| is_bundled(f)) {
-        args.extend(["--ffmpeg-location".into(), ffmpeg.into()]);
-    }
-
-    args.extend(
-        [
-            "--no-playlist",
-            "--progress",
-            "--newline",
-            "--no-warnings",
-            "--encoding",
-            "utf-8",
-            // The URL is never an option, even when it starts with `-`.
-            "--",
-            &options.url,
-        ]
-        .map(OsString::from),
-    );
+    let height = Some(options.quality.as_str()).filter(|quality| *quality != "best");
+    ytdlp::add_usual_format(&mut args, &options.format, height);
+    ytdlp::add_access(&mut args, tools, options.cookie_browser.as_deref());
+    add(&mut args, &["--no-playlist", "--progress", "--newline"]);
+    ytdlp::add_url(&mut args, &options.url);
     args
 }
 

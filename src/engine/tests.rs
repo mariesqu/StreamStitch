@@ -17,6 +17,8 @@ use crate::core::tools::Tools;
 use crate::core::version::Version;
 use crate::test_server::{fake_ytdlp, Release, Server, ASSET};
 
+mod jobs;
+
 /// Saves its arguments, one per line, in `<script>.args`.
 const RECORD_ARGS: &str = r#"printf '%s\n' "$@" > "$0.args""#;
 

@@ -4,6 +4,7 @@ use crate::core::error::AppError;
 use crate::core::m4s::fix_m4s_to_tempfile;
 use crate::core::process::{self, CancelToken};
 use crate::core::tools::Tools;
+use crate::engine::join::ffmpeg_arguments;
 use crate::engine::{Emit, Event};
 
 #[derive(Debug, Clone)]
@@ -63,10 +64,7 @@ pub(super) fn run_ffmpeg(
     cancel: &CancelToken,
     emit: Emit,
 ) -> Result<f64, AppError> {
-    let mut args = vec!["-i".into(), video.into(), "-i".into(), audio.into()];
-    args.extend(["-c:v", "copy", "-c:a", "copy", "-shortest", "-y"].map(Into::into));
-    args.push(output.into());
-
+    let args = ffmpeg_arguments(video, audio, output);
     let code = process::run(ffmpeg, &args, cancel, &mut |_, line| emit(Event::Log(line)))?;
     if code != 0 {
         return Err(AppError::ProcessFailed(

@@ -1,0 +1,154 @@
+use std::collections::HashSet;
+use std::ffi::OsString;
+use std::io;
+use std::path::Path;
+
+use tempfile::NamedTempFile;
+
+use crate::core::cache_scanner::CachePair;
+use crate::core::error::AppError;
+use crate::core::m4s::{find_atom_offset, fix_m4s_to_tempfile};
+use crate::core::process::{self, CancelToken, Source};
+use crate::core::tools::Tools;
+use crate::engine::batch::safe_name;
+use crate::engine::save::size_of;
+use crate::engine::{BatchResult, EmitJob, JobEvent, Saved};
+
+/// True when the header of the file has padding, as in some bilibili caches.
+pub fn needs_repair(path: &Path) -> bool {
+    find_atom_offset(path).is_ok_and(|offset| offset > 0)
+}
+
+/// Joins a video and an audio file. Padded headers are repaired in a copy.
+pub fn join(
+    tools: &Tools,
+    video: &Path,
+    audio: &Path,
+    output: &Path,
+    cancel: &CancelToken,
+    emit: EmitJob,
+) -> Result<Saved, AppError> {
+    let ffmpeg = tools.ffmpeg.as_deref().ok_or(AppError::FfmpegNotFound)?;
+    if let Some(folder) = output.parent() {
+        std::fs::create_dir_all(folder)?;
+    }
+    emit(JobEvent::Joining);
+    join_files(ffmpeg, video, audio, output, cancel, emit)
+}
+
+/// Joins each pair into `<folder>/<title>.mp4`. A pair that fails does not
+/// stop the others.
+pub fn join_folder(
+    tools: &Tools,
+    pairs: &[CachePair],
+    folder: &Path,
+    cancel: &CancelToken,
+    emit: EmitJob,
+) -> Result<BatchResult, AppError> {
+    let ffmpeg = tools.ffmpeg.as_deref().ok_or(AppError::FfmpegNotFound)?;
+    std::fs::create_dir_all(folder)?;
+
+    let mut done = BatchResult { ok: 0, failed: 0 };
+    let mut used = HashSet::new();
+    for (index, pair) in pairs.iter().enumerate() {
+        emit(JobEvent::PairStarted { index });
+        let output = folder.join(format!("{}.mp4", unused_name(&pair.title, &mut used)));
+        let (video, audio) = (&pair.video_path, &pair.audio_path);
+        let result = match join_files(ffmpeg, video, audio, &output, cancel, emit) {
+            Err(AppError::Cancelled) => return Err(AppError::Cancelled),
+            result => result.map_err(|error| error.to_string()),
+        };
+        match result {
+            Ok(_) => done.ok += 1,
+            Err(_) => done.failed += 1,
+        }
+        emit(JobEvent::PairFinished { index, result });
+    }
+
+    if cancel.is_cancelled() {
+        return Err(AppError::Cancelled);
+    }
+    Ok(done)
+}
+
+fn unused_name(title: &str, used: &mut HashSet<String>) -> String {
+    let mut name = safe_name(title);
+    if name.trim_matches([' ', '.']).is_empty() {
+        name = "Untitled".to_string();
+    }
+    let mut unused = name.clone();
+    let mut number = 2;
+    // Windows and macOS do not tell `a` from `A`.
+    while !used.insert(unused.to_lowercase()) {
+        unused = format!("{name} ({number})");
+        number += 1;
+    }
+    unused
+}
+
+fn join_files(
+    ffmpeg: &Path,
+    video: &Path,
+    audio: &Path,
+    output: &Path,
+    cancel: &CancelToken,
+    emit: EmitJob,
+) -> Result<Saved, AppError> {
+    // ffmpeg checks this too, but not when it reads a repaired copy.
+    if let Ok(output) = output.canonicalize() {
+        let is_output = |input: &Path| input.canonicalize().is_ok_and(|input| input == output);
+        if is_output(video) || is_output(audio) {
+            let text = "The new file cannot replace one of the two it is made from.";
+            return Err(AppError::Other(text.to_string()));
+        }
+    }
+
+    // The copies are deleted when these go out of scope.
+    let new_video = repaired_copy(video, emit)?;
+    let new_audio = repaired_copy(audio, emit)?;
+    let args = ffmpeg_arguments(
+        new_video.as_ref().map_or(video, |file| file.path()),
+        new_audio.as_ref().map_or(audio, |file| file.path()),
+        output,
+    );
+
+    let mut last_error = None;
+    let code = process::run(ffmpeg, &args, cancel, &mut |source, line| {
+        if source == Source::Stderr && !line.trim().is_empty() {
+            last_error = Some(line.trim().to_string());
+        }
+        emit(JobEvent::Log(line));
+    })?;
+    if code != 0 {
+        let reason = last_error.unwrap_or_else(|| format!("exit code {code}"));
+        let text = format!("FFmpeg could not join them: {reason}");
+        return Err(AppError::Other(text));
+    }
+    Ok(Saved {
+        path: output.to_path_buf(),
+        size: size_of(output),
+        files: 1,
+        already_there: false,
+        repaired: new_video.is_some() || new_audio.is_some(),
+    })
+}
+
+fn repaired_copy(file: &Path, emit: EmitJob) -> Result<Option<NamedTempFile>, AppError> {
+    let copy = fix_m4s_to_tempfile(file).map_err(|error| match error.kind() {
+        io::ErrorKind::NotFound => AppError::FileNotFound(file.display().to_string()),
+        _ => AppError::Io(error),
+    })?;
+    if copy.is_some() {
+        let text = format!("Repaired the header of {}", file.display());
+        emit(JobEvent::Log(text));
+    }
+    Ok(copy)
+}
+
+/// Copies both streams into `output`.
+pub(super) fn ffmpeg_arguments(video: &Path, audio: &Path, output: &Path) -> Vec<OsString> {
+    let mut args = vec!["-i".into(), video.into(), "-i".into(), audio.into()];
+    args.extend(["-c:v", "copy", "-c:a", "copy", "-shortest", "-y"].map(Into::into));
+    args.push(output.into());
+    args
+}

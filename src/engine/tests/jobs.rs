@@ -1,0 +1,783 @@
+//! `save`, `look_up`, `join` and `join_folder`.
+
+use super::*;
+
+const URL: &str = "https://example.com/v";
+
+const STREAM_TEMPLATE: &str = concat!(
+    "download:[streamstitch:stream] ",
+    r#"{"progress":%(progress.{status,downloaded_bytes,total_bytes,total_bytes_estimate,eta})j,"#,
+    r#""info":%(info.{vcodec,acodec})j}"#
+);
+
+#[derive(Default)]
+struct Jobs(Mutex<Vec<JobEvent>>);
+
+impl Jobs {
+    fn push(&self, event: JobEvent) {
+        self.0.lock().unwrap().push(event);
+    }
+
+    fn all(&self) -> Vec<JobEvent> {
+        self.0.lock().unwrap().clone()
+    }
+
+    fn logs(&self) -> Vec<String> {
+        let text = |event| match event {
+            JobEvent::Log(line) => Some(line),
+            _ => None,
+        };
+        self.all().into_iter().filter_map(text).collect()
+    }
+
+    fn without_logs(&self) -> Vec<JobEvent> {
+        let mut events = self.all();
+        events.retain(|event| !matches!(event, JobEvent::Log(_)));
+        events
+    }
+}
+
+fn save_options(container: Container, pick: Pick) -> SaveOptions {
+    SaveOptions {
+        url: URL.into(),
+        folder: "/tmp/out".into(),
+        container,
+        pick,
+        cookie_browser: None,
+    }
+}
+
+fn usual(max_height: Option<u32>) -> Pick {
+    Pick::Usual { max_height }
+}
+
+fn chosen(video: Option<&str>, audio: Option<&str>) -> Pick {
+    Pick::Chosen {
+        video: video.map(Into::into),
+        audio: audio.map(Into::into),
+    }
+}
+
+/// Runs `save` with a yt-dlp that prints `output`. `DIR` in it is the folder
+/// of the script.
+fn save_with(output: &str) -> (TempDir, Result<Saved, AppError>, Jobs) {
+    let tmp = tempfile::tempdir().unwrap();
+    let body = output.replace("DIR", tmp.path().to_str().unwrap());
+    let tool = script(tmp.path(), "yt-dlp", &body);
+    let events = Jobs::default();
+    let result = save(
+        &ytdlp(tool),
+        &save_options(Container::Mp4, usual(None)),
+        &CancelToken::default(),
+        &|e| events.push(e),
+    );
+    (tmp, result, events)
+}
+
+/// The arguments between the output template and the URL, without the ones
+/// that are always there.
+fn save_args(options: &SaveOptions, ffmpeg: Option<PathBuf>) -> Vec<String> {
+    let tmp = tempfile::tempdir().unwrap();
+    let tool = script(tmp.path(), "yt-dlp", RECORD_ARGS);
+    let tools = Tools {
+        ytdlp: Some(tool.clone()),
+        ffmpeg,
+    };
+    // The script saves nothing, which is an error.
+    save(&tools, options, &CancelToken::default(), &|_| ()).unwrap_err();
+
+    let args = args_of(&tool);
+    // Else 360p after 720p finds the file of 720p, and keeps it.
+    let name = match options.pick {
+        Pick::Usual { .. } => "/tmp/out/%(title)s.%(ext)s",
+        Pick::Chosen { .. } => "/tmp/out/%(title)s%(height& {}p|)s%(language& {}|)s.%(ext)s",
+    };
+    assert_eq!(args[..2], ["-o", name]);
+    let tail = [
+        "--no-simulate",
+        "--no-quiet",
+        "--progress-template",
+        STREAM_TEMPLATE,
+        "--progress-template",
+        "postprocess:[streamstitch:step] %(progress.{postprocessor,status})j",
+        "--print",
+        "before_dl:[streamstitch:title] %(.{title,height,language})j",
+        "--print",
+        "after_move:[streamstitch:file] %(filepath)j",
+        "--no-playlist",
+        "--progress",
+        "--newline",
+        "--no-warnings",
+        "--encoding",
+        "utf-8",
+        "--",
+        options.url.as_str(),
+    ];
+    let middle = args.len() - tail.len();
+    assert_eq!(args[middle..], tail);
+    args[2..middle].to_vec()
+}
+
+// ---- save ----
+
+#[test]
+fn the_usual_pick_has_the_arguments_of_a_download() {
+    for (container, height, quality, format) in [
+        (Container::Mp4, None, "best", "mp4"),
+        (Container::Mkv, Some(1080), "1080", "mkv"),
+        (Container::Mp3, None, "best", "mp3"),
+    ] {
+        let ffmpeg = Some(PathBuf::from("/app/bin/ffmpeg"));
+        let mut new = save_options(container, usual(height));
+        let mut old = options(quality, format);
+        assert_eq!(
+            save_args(&new, ffmpeg.clone()),
+            download_args(&old, ffmpeg.clone())
+        );
+        new.cookie_browser = Some("firefox".into());
+        old.cookie_browser = new.cookie_browser.clone();
+        new.url = "-U".into();
+        assert_eq!(save_args(&new, None), download_args(&old, None));
+    }
+}
+
+#[test]
+fn a_chosen_pick_asks_for_these_formats() {
+    let args = |container, pick| save_args(&save_options(container, pick), None);
+    assert_eq!(
+        args(Container::Mkv, chosen(Some("137"), Some("140-1"))),
+        ["-f", "137+140-1", "--merge-output-format", "mkv"]
+    );
+    assert_eq!(
+        args(Container::Mp4, chosen(Some("18"), None)),
+        ["-f", "18", "--merge-output-format", "mp4"]
+    );
+    // Audio only is an MP3, whatever the container.
+    let mp3 = ["-f", "140", "-x", "--audio-format", "mp3"];
+    assert_eq!(args(Container::Mkv, chosen(None, Some("140"))), mp3);
+    // An MP3 does not need the video.
+    assert_eq!(args(Container::Mp3, chosen(Some("137"), Some("140"))), mp3);
+}
+
+#[test]
+fn an_id_is_never_read_as_an_option() {
+    let options = save_options(Container::Mp4, chosen(Some("--exec"), Some("-U")));
+    // The value of `-f`, which takes the next argument whatever it is.
+    assert_eq!(save_args(&options, None)[..2], ["-f", "--exec+-U"]);
+}
+
+#[test]
+fn nothing_chosen_is_an_error() {
+    let tmp = tempfile::tempdir().unwrap();
+    let tool = script(tmp.path(), "yt-dlp", RECORD_ARGS);
+    let options = save_options(Container::Mp4, chosen(None, None));
+    let cancel = CancelToken::default();
+    let err = save(&ytdlp(tool.clone()), &options, &cancel, &|_| ()).unwrap_err();
+    assert_eq!(err.to_string(), "Choose a video or a sound first.");
+    assert!(!beside(&tool, "args").exists());
+}
+
+#[test]
+fn a_percent_sign_in_the_folder_is_kept() {
+    let tmp = tempfile::tempdir().unwrap();
+    let tool = script(tmp.path(), "yt-dlp", RECORD_ARGS);
+    let mut options = save_options(Container::Mp4, usual(None));
+    options.folder = "/tmp/100%(title)s".into();
+    save(
+        &ytdlp(tool.clone()),
+        &options,
+        &CancelToken::default(),
+        &|_| (),
+    )
+    .unwrap_err();
+    assert_eq!(args_of(&tool)[1], "/tmp/100%%(title)s/%(title)s.%(ext)s");
+}
+
+/// What yt-dlp prints for a video and an audio stream.
+const TWO_STREAMS: &str = r#"cat <<'END'
+[info] v: Downloading 1 format(s): 0+3
+[streamstitch:title] {"title": "50% \"caf\u00e9\" \ud83d\nETA", "height": 720, "language": "spa"}
+[download] Destination: DIR/v.f0.mp4
+[streamstitch:stream] {"progress":{"status": "downloading", "downloaded_bytes": 1000, "total_bytes_estimate": 900.5, "eta": null},"info":{"vcodec": "avc1", "acodec": "none"}}
+[streamstitch:stream] {"progress":{"status": "downloading", "downloaded_bytes": 2000, "total_bytes_estimate": 4000.5, "eta": 7},"info":{"vcodec": "avc1", "acodec": "none"}}
+[streamstitch:stream] {"progress":{"status": "finished", "downloaded_bytes": 3000, "total_bytes": 3000},"info":{"vcodec": "avc1", "acodec": "none"}}
+[download] DIR/v.f3.m4a has already been downloaded
+[streamstitch:stream] {"progress":{"status": "finished", "total_bytes": 500},"info":{"vcodec": "none", "acodec": "mp4a"}}
+[streamstitch:step] {"postprocessor": "Merger", "status": "started"}
+[Merger] Merging formats into "DIR/v.mp4"
+[streamstitch:step] {"postprocessor": "Merger", "status": "finished"}
+[streamstitch:step] {"postprocessor": "MoveFiles", "status": "started"}
+[streamstitch:file] "DIR/v \u00e9.mp4"
+[streamstitch:stream] not JSON
+END
+printf 12345 > "DIR/v é.mp4""#;
+
+#[test]
+fn save_reports_the_title_the_streams_and_the_file() {
+    let (tmp, saved, events) = save_with(TWO_STREAMS);
+    let stream = |kind, received, total, eta, done| JobEvent::Stream {
+        kind,
+        received,
+        total,
+        eta,
+        done,
+    };
+    use StreamKind::{Audio, Video};
+    assert_eq!(
+        events.without_logs(),
+        [
+            JobEvent::Title {
+                title: "50% \"café\" \u{fffd}\nETA".into(),
+                height: Some(720),
+                language: Some("spa".into()),
+            },
+            // The estimate was smaller than what had come.
+            stream(Video, 1000, None, None, false),
+            stream(Video, 2000, Some(4000), Some(7), false),
+            stream(Video, 3000, Some(3000), None, true),
+            // Only its end is known.
+            stream(Audio, 500, Some(500), None, true),
+            JobEvent::Joining,
+        ]
+    );
+    assert_eq!(
+        saved.unwrap(),
+        Saved {
+            path: tmp.path().join("v é.mp4"),
+            size: 5,
+            files: 1,
+            // One of its streams was there, not the file.
+            already_there: false,
+            repaired: false,
+        }
+    );
+}
+
+#[test]
+fn the_lines_for_the_app_are_not_logged() {
+    let (tmp, _, events) = save_with(TWO_STREAMS);
+    let dir = tmp.path().display();
+    assert_eq!(
+        events.logs(),
+        [
+            "Downloading from: https://example.com/v",
+            "[info] v: Downloading 1 format(s): 0+3",
+            &format!("[download] Destination: {dir}/v.f0.mp4"),
+            &format!("[download] {dir}/v.f3.m4a has already been downloaded"),
+            &format!("[Merger] Merging formats into \"{dir}/v.mp4\""),
+        ]
+    );
+}
+
+#[test]
+fn one_file_with_both_and_a_conversion() {
+    let (_tmp, _, events) = save_with(
+        r#"cat <<'END'
+[streamstitch:title] {"title": "v"}
+[streamstitch:stream] {"progress":{"status": "finished", "total_bytes": 9},"info":{}}
+[streamstitch:step] {"postprocessor": "FixupM4a", "status": "started"}
+[streamstitch:step] {"postprocessor": "ExtractAudio", "status": "started"}
+END"#,
+    );
+    assert_eq!(
+        events.without_logs(),
+        [
+            JobEvent::Title {
+                title: "v".into(),
+                height: None,
+                language: None
+            },
+            JobEvent::Stream {
+                kind: StreamKind::Both,
+                received: 9,
+                total: Some(9),
+                eta: None,
+                done: true,
+            },
+            JobEvent::Joining,
+        ]
+    );
+}
+
+#[test]
+fn a_file_that_is_already_there_is_not_new() {
+    let (tmp, saved, events) = save_with(
+        r#"cat <<'END'
+[streamstitch:title] {"title": "v"}
+[download] DIR/v.mp3 has already been downloaded
+[streamstitch:step] {"postprocessor": "ExtractAudio", "status": "started"}
+[streamstitch:file] "DIR/v.mp3"
+END
+printf 123 > DIR/v.mp3"#,
+    );
+    let saved = saved.unwrap();
+    assert!(saved.already_there);
+    assert_eq!((saved.files, saved.size), (1, 3));
+    assert_eq!(saved.path, tmp.path().join("v.mp3"));
+    // Nothing is converted.
+    assert!(!events.all().contains(&JobEvent::Joining));
+}
+
+#[test]
+fn a_playlist_counts_its_files() {
+    let playlist = r#"cat <<'END'
+[download] DIR/a.mp4 has already been downloaded
+[streamstitch:file] "DIR/a.mp4"
+[streamstitch:file] "DIR/b.mp4"
+[streamstitch:file] "DIR/b.mp4"
+END
+printf 123 > DIR/a.mp4; printf 12 > DIR/b.mp4"#;
+    let (tmp, saved, _) = save_with(playlist);
+    assert_eq!(
+        saved.unwrap(),
+        Saved {
+            path: tmp.path().join("b.mp4"),
+            size: 5,
+            files: 2,
+            already_there: false,
+            repaired: false,
+        }
+    );
+}
+
+#[test]
+fn a_failed_save_gives_the_last_error() {
+    let error = |body: &str| {
+        let (_tmp, result, events) = save_with(body);
+        (result.unwrap_err().to_string(), events.logs())
+    };
+    let (text, logs) =
+        error("echo 'ERROR: one' >&2; echo 'ERROR: [x] two' >&2; echo 3 >&2; exit 1");
+    assert_eq!(text, "[x] two");
+    assert_eq!(logs[1..], ["ERROR: one", "ERROR: [x] two", "3"]);
+    assert_eq!(
+        error("exit 7").0,
+        "Process failed with exit code 7: yt-dlp exited with an error"
+    );
+    assert_eq!(error("exit 0").0, "yt-dlp did not save any file.");
+}
+
+#[test]
+fn a_video_that_needs_an_account_says_so() {
+    let needs_sign_in = |line: &str, code: u32| {
+        let (_tmp, result, _) = save_with(&format!("cat >&2 <<'END'\n{line}\nEND\nexit {code}"));
+        matches!(result, Err(AppError::SignInNeeded))
+    };
+    for line in [
+        "ERROR: [youtube] x: Sign in to confirm you’re not a bot.",
+        "ERROR: [x] Requested content is not available, rate-limit reached or login required",
+        "ERROR: Only for registered users. Use --cookies-from-browser or --cookies",
+        "ERROR: Join this channel to get access to members-only content",
+        "ERROR: [youtube] x: Private video",
+        "ERROR: Private video\nERROR: another",
+    ] {
+        assert!(needs_sign_in(line, 1), "{line}");
+    }
+    for line in [
+        "ERROR: [x] Video unavailable",
+        "ERROR: could not find firefox cookies database in '/x'",
+        "WARNING: Private video",
+    ] {
+        assert!(!needs_sign_in(line, 1), "{line}");
+    }
+    assert!(!needs_sign_in("ERROR: Private video", 0));
+    assert_eq!(
+        AppError::SignInNeeded.to_string(),
+        "This video needs you to be signed in"
+    );
+}
+
+// ---- look_up ----
+
+fn look_up_in(json: &str) -> (Result<LinkInfo, AppError>, Jobs) {
+    let tmp = tempfile::tempdir().unwrap();
+    let body = format!("echo note >&2\ncat <<'END'\n{json}\nEND");
+    let tool = script(tmp.path(), "yt-dlp", &body);
+    let events = Jobs::default();
+    let cancel = CancelToken::default();
+    let info = look_up(&ytdlp(tool), URL, None, &cancel, &|e| events.push(e));
+    (info, events)
+}
+
+fn video(id: &str, height: Option<u32>, size: Option<u64>, has_audio: bool) -> VideoChoice {
+    VideoChoice {
+        id: id.into(),
+        height,
+        size,
+        has_audio,
+    }
+}
+
+fn audio(id: &str, language: Option<&str>, size: Option<u64>) -> AudioChoice {
+    AudioChoice {
+        id: id.into(),
+        language: language.map(Into::into),
+        size,
+    }
+}
+
+#[test]
+fn look_up_arguments() {
+    let tmp = tempfile::tempdir().unwrap();
+    let tool = script(tmp.path(), "yt-dlp", RECORD_ARGS);
+    let cancel = CancelToken::default();
+    look_up(&ytdlp(tool.clone()), "-U", Some("edge"), &cancel, &|_| ()).unwrap_err();
+    assert_eq!(
+        args_of(&tool),
+        [
+            "-J",
+            "--flat-playlist",
+            "--no-playlist",
+            "--cookies-from-browser",
+            "edge",
+            "--no-warnings",
+            "--encoding",
+            "utf-8",
+            "--",
+            "-U"
+        ]
+    );
+}
+
+#[test]
+fn look_up_gives_the_best_of_each_height_and_language() {
+    // From worst to best, as yt-dlp sorts them. The title ends in half an emoji.
+    let (info, events) = look_up_in(
+        r#"{"title": "caf\u00e9 \ud83d", "duration": 10.5, "formats": [
+{"format_id": "sb0", "vcodec": "none", "acodec": "none", "height": 90, "ext": "mhtml"},
+{"format_id": "a-low", "vcodec": "none", "acodec": "opus", "language": "en", "filesize": 1},
+{"format_id": "a-en", "vcodec": "none", "acodec": "mp4a", "language": "en", "filesize": 100, "filesize_approx": 7},
+{"format_id": "a-fr", "vcodec": "none", "acodec": "mp4a", "language": "fr", "filesize": null, "filesize_approx": 90.6},
+{"format_id": "a-x", "vcodec": "none", "acodec": "mp4a", "tbr": 8},
+{"format_id": "v1080", "vcodec": "avc1", "acodec": "none", "height": 1080},
+{"format_id": "v360", "vcodec": "avc1", "acodec": "none", "height": 360, "filesize": 5},
+{"format_id": "v720-low", "vcodec": "avc1", "acodec": "none", "height": 720, "filesize": 6},
+{"format_id": "v720", "vcodec": "av01", "acodec": "none", "height": 720, "filesize": 7},
+{"format_id": "both360", "vcodec": "avc1", "acodec": "mp4a", "height": 360, "filesize": 8},
+{"format_id": "both240", "vcodec": "avc1", "acodec": "mp4a", "height": 240, "filesize": 9}]}"#
+            .replace('\n', "")
+            .as_str(),
+    );
+    let info = info.unwrap();
+    assert_eq!(info.title, "café \u{fffd}");
+    assert_eq!(info.duration, Some(10.5));
+    assert_eq!(
+        info.videos,
+        [
+            video("v1080", Some(1080), None, false),
+            video("v720", Some(720), Some(7), false),
+            video("v360", Some(360), Some(5), false),
+            video("both240", Some(240), Some(9), true),
+        ]
+    );
+    assert_eq!(
+        info.audios,
+        [
+            // 8 kbit/s for 10.5 s.
+            audio("a-x", None, Some(10_500)),
+            audio("a-fr", Some("fr"), Some(90)),
+            audio("a-en", Some("en"), Some(100)),
+        ]
+    );
+    // The JSON is not logged.
+    assert_eq!(
+        events.all(),
+        [
+            JobEvent::Log(format!("Looking up: {URL}")),
+            JobEvent::Log("note".into())
+        ]
+    );
+}
+
+#[test]
+fn a_site_with_combined_formats_only() {
+    // A plain link to a file: its codecs are not known.
+    let (info, _) = look_up_in(
+        r#"{"title": "v", "formats": [{"format_id": "0", "tbr": 8}, {"format_id": "hd", "height": 720, "vcodec": "avc1", "acodec": "mp4a"}]}"#,
+    );
+    let info = info.unwrap();
+    assert_eq!(info.duration, None);
+    assert_eq!(
+        info.videos,
+        [
+            video("hd", Some(720), None, true),
+            video("0", None, None, true)
+        ]
+    );
+    assert_eq!(info.audios, []);
+}
+
+#[test]
+fn a_video_without_sound_is_not_preferred_when_no_sound_can_be_added() {
+    let (info, _) = look_up_in(
+        r#"{"title": "v", "formats": [{"format_id": "both", "height": 720, "vcodec": "avc1", "acodec": "mp4a"}, {"format_id": "mute", "height": 720, "vcodec": "avc1", "acodec": "none"}]}"#,
+    );
+    assert_eq!(info.unwrap().videos, [video("both", Some(720), None, true)]);
+}
+
+#[test]
+fn a_playlist_cannot_be_looked_up() {
+    let (info, _) = look_up_in(r#"{"_type": "playlist", "title": "p", "entries": [{}, {}]}"#);
+    assert_eq!(
+        info.unwrap_err().to_string(),
+        "This link is a playlist. Choose works with one video, Save gets them all."
+    );
+}
+
+#[test]
+fn a_failed_look_up_gives_the_reason() {
+    let error = |body: &str| {
+        let tmp = tempfile::tempdir().unwrap();
+        let tool = script(tmp.path(), "yt-dlp", body);
+        look_up(&ytdlp(tool), URL, None, &CancelToken::default(), &|_| ()).unwrap_err()
+    };
+    assert_eq!(
+        error("echo null; echo 'ERROR: [x] gone' >&2; exit 1").to_string(),
+        "[x] gone"
+    );
+    assert!(matches!(
+        error("echo 'ERROR: login required' >&2; exit 1"),
+        AppError::SignInNeeded
+    ));
+    assert_eq!(
+        error("echo '{broken'").to_string(),
+        "yt-dlp gave no details about this link."
+    );
+    assert_eq!(
+        error(r#"echo '{"title": "v", "formats": []}'"#).to_string(),
+        "There is nothing to save at this link."
+    );
+}
+
+// ---- join ----
+
+fn join_inputs(dir: &Path, video: &[u8], audio: &[u8]) -> (PathBuf, PathBuf, PathBuf) {
+    let files = (
+        dir.join("v.m4s"),
+        dir.join("a.m4s"),
+        dir.join("new/out.mp4"),
+    );
+    fs::write(&files.0, video).unwrap();
+    fs::write(&files.1, audio).unwrap();
+    files
+}
+
+#[test]
+fn join_repairs_padded_headers() {
+    for (video, audio, repaired) in [
+        (padded(), GOOD.to_vec(), true),
+        (GOOD.to_vec(), padded(), true),
+        (GOOD.to_vec(), GOOD.to_vec(), false),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let tool = script(tmp.path(), "ffmpeg", FAKE_FFMPEG);
+        let (v, a, out) = join_inputs(tmp.path(), &video, &audio);
+        assert_eq!(needs_repair(&v) || needs_repair(&a), repaired);
+
+        let events = Jobs::default();
+        let cancel = CancelToken::default();
+        let saved = join(&ffmpeg(tool.clone()), &v, &a, &out, &cancel, &|e| {
+            events.push(e)
+        });
+        assert_eq!(
+            saved.unwrap(),
+            Saved {
+                path: out,
+                size: 1 << 20,
+                files: 1,
+                already_there: false,
+                repaired,
+            }
+        );
+        assert_eq!(fs::read(beside(&tool, "video")).unwrap(), GOOD);
+        assert_eq!(fs::read(beside(&tool, "audio")).unwrap(), GOOD);
+        assert_eq!(fs::read(&v).unwrap(), video);
+        assert_eq!(events.without_logs(), [JobEvent::Joining]);
+    }
+    assert!(!needs_repair(Path::new("/nowhere/v.m4s")));
+}
+
+#[test]
+fn a_failed_join_gives_the_reason() {
+    let tmp = tempfile::tempdir().unwrap();
+    let tool = ffmpeg(script(tmp.path(), "ffmpeg", FAKE_FFMPEG));
+    let (v, a, out) = join_inputs(tmp.path(), b"BAD", GOOD);
+    let cancel = CancelToken::default();
+    let error = |v: &Path, out: &Path| {
+        join(&tool, v, &a, out, &cancel, &|_| ())
+            .unwrap_err()
+            .to_string()
+    };
+    assert_eq!(error(&v, &out), "FFmpeg could not join them: bad input");
+    let gone = tmp.path().join("gone.m4s");
+    assert_eq!(
+        error(&gone, &out),
+        format!("File not found: {}", gone.display())
+    );
+}
+
+#[test]
+fn join_never_writes_over_its_own_files() {
+    let tmp = tempfile::tempdir().unwrap();
+    let tool = script(tmp.path(), "ffmpeg", FAKE_FFMPEG);
+    // Repaired, so ffmpeg would read a copy and not see that they are the same.
+    let (v, a, _) = join_inputs(tmp.path(), &padded(), &padded());
+    let cancel = CancelToken::default();
+    for out in [&v, &a] {
+        let err = join(&ffmpeg(tool.clone()), &v, &a, out, &cancel, &|_| ()).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "The new file cannot replace one of the two it is made from."
+        );
+        assert_eq!(fs::read(out).unwrap(), padded());
+    }
+}
+
+// ---- join_folder ----
+
+/// The names of the files made from pairs with these titles.
+fn names_for(titles: &[&str]) -> Vec<String> {
+    let tmp = tempfile::tempdir().unwrap();
+    let tool = script(tmp.path(), "ffmpeg", FAKE_FFMPEG);
+    let pair = |(i, title): (usize, &&str)| cache_pair(tmp.path(), &i.to_string(), title, GOOD);
+    let pairs: Vec<_> = titles.iter().enumerate().map(pair).collect();
+    let events = Jobs::default();
+    let out = tmp.path().join("new/out");
+    let cancel = CancelToken::default();
+    join_folder(&ffmpeg(tool), &pairs, &out, &cancel, &|e| events.push(e)).unwrap();
+    let name = |event| match event {
+        JobEvent::PairFinished { result, .. } => {
+            let path = result.unwrap().path;
+            assert_eq!(path.parent(), Some(out.as_path()));
+            Some(path.file_name()?.to_str()?.to_string())
+        }
+        _ => None,
+    };
+    events.all().into_iter().filter_map(name).collect()
+}
+
+#[test]
+fn a_folder_goes_on_after_a_failure() {
+    let tmp = tempfile::tempdir().unwrap();
+    let tool = script(tmp.path(), "ffmpeg", FAKE_FFMPEG);
+    let pairs = [
+        cache_pair(tmp.path(), "1", "One", b"BAD"),
+        cache_pair(tmp.path(), "2", "Two", &padded()),
+    ];
+    let events = Jobs::default();
+    let cancel = CancelToken::default();
+    let emit = |e| events.push(e);
+    let result = join_folder(&ffmpeg(tool), &pairs, tmp.path(), &cancel, &emit).unwrap();
+
+    assert_eq!(result, BatchResult { ok: 1, failed: 1 });
+    assert_eq!(
+        events.without_logs(),
+        [
+            JobEvent::PairStarted { index: 0 },
+            JobEvent::PairFinished {
+                index: 0,
+                result: Err("FFmpeg could not join them: bad input".into()),
+            },
+            JobEvent::PairStarted { index: 1 },
+            JobEvent::PairFinished {
+                index: 1,
+                result: Ok(Saved {
+                    path: tmp.path().join("Two.mp4"),
+                    size: 1 << 20,
+                    files: 1,
+                    already_there: false,
+                    repaired: true,
+                }),
+            },
+        ]
+    );
+}
+
+#[test]
+fn equal_names_are_numbered() {
+    assert_eq!(
+        names_for(&["A/b", "a:B", "É", "é", "A_b (2)", "a?b"]),
+        [
+            "A_b.mp4",
+            "a_B (2).mp4",
+            "É.mp4",
+            "é (2).mp4",
+            "A_b _2_.mp4",
+            "a_b (3).mp4"
+        ]
+    );
+}
+
+#[test]
+fn a_title_without_a_usable_name_gets_one() {
+    assert_eq!(
+        names_for(&["", " ", ".."]),
+        ["Untitled.mp4", "Untitled (2).mp4", "Untitled (3).mp4"]
+    );
+}
+
+// ---- all ----
+
+#[test]
+fn a_job_without_its_tool_starts_nothing() {
+    let none = Tools::default();
+    let cancel = CancelToken::default();
+    let events = Jobs::default();
+    let emit = |e| events.push(e);
+    let out = Path::new("/nowhere/out");
+
+    let options = save_options(Container::Mp4, usual(None));
+    let err = save(&none, &options, &cancel, &emit).unwrap_err();
+    assert!(matches!(err, AppError::YtDlpNotFound));
+    let err = look_up(&none, URL, None, &cancel, &emit).unwrap_err();
+    assert!(matches!(err, AppError::YtDlpNotFound));
+    let err = join(&none, out, out, out, &cancel, &emit).unwrap_err();
+    assert!(matches!(err, AppError::FfmpegNotFound));
+    let err = join_folder(&none, &[], out, &cancel, &emit).unwrap_err();
+    assert!(matches!(err, AppError::FfmpegNotFound));
+    assert_eq!(events.all(), []);
+}
+
+/// Runs a job that starts `SLEEPING_CHILD`, and cancels it when it prints.
+fn cancel_job(
+    name: &str,
+    run: impl FnOnce(&Path, &Path, &CancelToken, EmitJob) -> Result<(), AppError>,
+) -> Vec<JobEvent> {
+    // On stderr, since `look_up` does not log the other.
+    let body = SLEEPING_CHILD.replace("echo started", "echo started >&2");
+    let (tmp, tool) = setup(name, &body);
+    let cancel = CancelToken::default();
+    let events = Jobs::default();
+    let result = run(tmp.path(), &tool, &cancel, &|event| {
+        if event == JobEvent::Log("started".into()) {
+            cancel.cancel();
+        }
+        events.push(event);
+    });
+    assert!(matches!(result, Err(AppError::Cancelled)));
+    assert_dies(child_pid(&tool));
+    events.all()
+}
+
+#[test]
+fn cancel_stops_every_job_and_its_children() {
+    cancel_job("yt-dlp", |_, tool, cancel, emit| {
+        let options = save_options(Container::Mp4, usual(None));
+        save(&ytdlp(tool.into()), &options, cancel, emit).map(drop)
+    });
+    cancel_job("yt-dlp", |_, tool, cancel, emit| {
+        look_up(&ytdlp(tool.into()), URL, None, cancel, emit).map(drop)
+    });
+    cancel_job("ffmpeg", |dir, tool, cancel, emit| {
+        let (v, a, out) = join_inputs(dir, GOOD, GOOD);
+        join(&ffmpeg(tool.into()), &v, &a, &out, cancel, emit).map(drop)
+    });
+    // Even on the last pair, which has no result then.
+    let events = cancel_job("ffmpeg", |dir, tool, cancel, emit| {
+        let pairs = [cache_pair(dir, "1", "One", GOOD)];
+        join_folder(&ffmpeg(tool.into()), &pairs, dir, cancel, emit).map(drop)
+    });
+    assert!(!events
+        .iter()
+        .any(|event| matches!(event, JobEvent::PairFinished { .. })));
+}
