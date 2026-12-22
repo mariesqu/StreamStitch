@@ -5,6 +5,7 @@ use std::thread;
 use std::time::Duration;
 
 use sha2::{Digest, Sha256};
+use tempfile::TempPath;
 use ureq::tls::{RootCerts, TlsConfig};
 use ureq::Agent;
 
@@ -130,12 +131,12 @@ pub fn update_ytdlp(
     }
     // Closed: an open file cannot be run.
     let file = file.into_temp_path();
-    check_version(&file, &latest, cancel)?;
+    check_version(&file, &latest, cancel, emit)?;
     if cancel.is_cancelled() {
         return Err(AppError::Cancelled);
     }
     let ytdlp = updated_ytdlp(&options.folder);
-    file.persist(&ytdlp).map_err(|e| e.error)?;
+    replace(file, &ytdlp)?;
     Ok(Update {
         ytdlp,
         version: latest,
@@ -273,7 +274,32 @@ fn checksum(sums: &str) -> Option<[u8; 32]> {
     Some(sum)
 }
 
-fn check_version(file: &Path, expected: &Version, cancel: &CancelToken) -> Result<(), AppError> {
+/// Windows does not replace a program that is running, such as the old copy
+/// in the check at the start, or one that is being scanned: try for a while.
+fn replace(mut file: TempPath, target: &Path) -> Result<(), AppError> {
+    let mut tries = 0;
+    while let Err(e) = file.persist(target) {
+        if !cfg!(windows) || e.error.kind() != io::ErrorKind::PermissionDenied {
+            return Err(e.error.into());
+        }
+        if tries == 100 {
+            return Err(AppError::Other(
+                "yt-dlp is in use. Try again when nothing is downloading.".into(),
+            ));
+        }
+        tries += 1;
+        file = e.path;
+        thread::sleep(POLL);
+    }
+    Ok(())
+}
+
+fn check_version(
+    file: &Path,
+    expected: &Version,
+    cancel: &CancelToken,
+    emit: Emit,
+) -> Result<(), AppError> {
     let mut tries = 0;
     let found = loop {
         match Version::of(file, cancel) {
@@ -292,8 +318,11 @@ fn check_version(file: &Path, expected: &Version, cancel: &CancelToken) -> Resul
             "The downloaded yt-dlp is version {version}, not {expected}."
         ))),
         Err(AppError::Cancelled) => Err(AppError::Cancelled),
-        Err(_) => Err(AppError::Other(
-            "The downloaded yt-dlp does not work here.".into(),
-        )),
+        Err(e) => {
+            emit(Event::Log(e.to_string()));
+            Err(AppError::Other(
+                "The downloaded yt-dlp does not work here.".into(),
+            ))
+        }
     }
 }

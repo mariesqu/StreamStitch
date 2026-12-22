@@ -1,9 +1,14 @@
 use std::cmp::Ordering;
 use std::fmt;
 use std::path::Path;
+use std::time::Duration;
 
 use crate::core::error::AppError;
 use crate::core::process::{self, CancelToken, Source};
+
+/// How long a program may take to say its version. The first start of yt-dlp
+/// can take many seconds, while the system scans it.
+const ANSWER: Duration = Duration::from_secs(60);
 
 /// A yt-dlp version such as `2026.12.12`, sometimes with a fourth part. It is
 /// made of digits and dots only, so it is safe in a URL or a path.
@@ -28,8 +33,13 @@ impl Version {
 
     /// Asks a program for its version.
     pub(crate) fn of(program: &Path, cancel: &CancelToken) -> Result<Self, AppError> {
+        Self::of_within(ANSWER, program, cancel)
+    }
+
+    fn of_within(limit: Duration, program: &Path, cancel: &CancelToken) -> Result<Self, AppError> {
         let mut first_line = None;
-        let code = process::run(
+        let code = process::run_within(
+            Some(limit),
             program,
             &["--version".into()],
             cancel,
@@ -76,7 +86,7 @@ impl Eq for Version {}
 
 #[cfg(test)]
 mod tests {
-    use super::Version;
+    use super::*;
 
     fn version(text: &str) -> Version {
         Version::parse(text).unwrap()
@@ -113,5 +123,23 @@ mod tests {
         ] {
             assert!(Version::parse(text).is_none(), "{text:?}");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_program_that_hangs_is_given_up() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("yt-dlp");
+        std::fs::write(&file, "#!/bin/sh\nsleep 60\n").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let start = std::time::Instant::now();
+        let limit = Duration::from_millis(300);
+        let answer = Version::of_within(limit, &file, &CancelToken::default());
+        assert!(answer
+            .unwrap_err()
+            .to_string()
+            .ends_with("does not answer."));
+        assert!(start.elapsed() < Duration::from_secs(10));
     }
 }

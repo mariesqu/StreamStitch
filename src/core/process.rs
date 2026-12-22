@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::Arc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::core::error::AppError;
 
@@ -45,6 +45,19 @@ pub(crate) fn run(
     cancel: &CancelToken,
     on_line: &mut dyn FnMut(Source, String),
 ) -> Result<i32, AppError> {
+    run_within(None, program, args, cancel, on_line)
+}
+
+/// Like `run`, but a program still running after `limit` is stopped, which is
+/// an error.
+pub(crate) fn run_within(
+    limit: Option<Duration>,
+    program: &Path,
+    args: &[OsString],
+    cancel: &CancelToken,
+    on_line: &mut dyn FnMut(Source, String),
+) -> Result<i32, AppError> {
+    let start = Instant::now();
     if cancel.is_cancelled() {
         return Err(AppError::Cancelled);
     }
@@ -93,6 +106,11 @@ pub(crate) fn run(
         if cancel.is_cancelled() {
             kill_tree(&mut child);
             return Err(AppError::Cancelled);
+        }
+        if limit.is_some_and(|limit| start.elapsed() > limit) {
+            kill_tree(&mut child);
+            let program = program.display();
+            return Err(AppError::Other(format!("'{program}' does not answer.")));
         }
         if status.is_none() {
             status = child.try_wait()?;
