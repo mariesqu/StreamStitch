@@ -67,7 +67,9 @@ jobs:
 
       - run: bash scripts/download-sidecars.sh ${{ matrix.target }}
       - run: bash scripts/package.sh ${{ matrix.target }}
-      - run: bash scripts/smoke-test.sh ${{ matrix.target }}
+      # An installer that asks something would wait forever.
+      - timeout-minutes: 15
+        run: bash scripts/smoke-test.sh ${{ matrix.target }}
 
       - uses: actions/upload-artifact@v4
         with:

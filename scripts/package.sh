@@ -83,10 +83,11 @@ if [ "$HOSTS" = Linux ]; then
   # AppImage tool refuses a start file that not everyone can run.
   CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/.cargo-packager/AppImage"
   mkdir -p "$CACHE"
-  [ -s "$CACHE/AppRun-x86_64" ] || curl -fL --retry 3 --silent --show-error \
-    -o "$CACHE/AppRun-x86_64" \
+  curl -fL --retry 3 --silent --show-error -o "$WORK/AppRun" \
     https://github.com/tauri-apps/binary-releases/releases/download/apprun-old/AppRun-x86_64
-  chmod 755 "$CACHE/AppRun-x86_64"
+  echo "f30140a43a0a59e46db21bdefdf749b9e9f2c6946e92afabbacf98b8ae73fb4f  $WORK/AppRun" | sha256sum -c -
+  chmod 755 "$WORK/AppRun"
+  mv "$WORK/AppRun" "$CACHE/AppRun-x86_64"
 fi
 
 cargo packager --release --target "$TARGET" --packages streamstitch \

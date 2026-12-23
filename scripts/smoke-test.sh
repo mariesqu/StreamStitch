@@ -17,11 +17,14 @@ tools_run() { # tools_run <folder>
 }
 
 stays_open() { # stays_open <command...>
+  # In a process group of its own, to end what it starts too.
+  set -m
   "$@" &
   local app=$!
+  set +m
   sleep 10
   kill -0 "$app" 2>/dev/null || die "the app did not stay open: $*"
-  kill "$app" 2>/dev/null || true
+  kill -- "-$app" 2>/dev/null || kill "$app" 2>/dev/null || true
   wait "$app" 2>/dev/null || true
   echo "The app runs: $*"
 }
@@ -31,7 +34,8 @@ case "$TARGET" in
     MOUNT="$(mktemp -d)"
     hdiutil attach -nobrowse -readonly -mountpoint "$MOUNT" "$DIST"/*.dmg
     cp -R "$MOUNT/StreamStitch.app" "$RUNNER_TEMP/"
-    hdiutil detach "$MOUNT"
+    # The system may still be looking at it.
+    for _ in 1 2 3 4 5; do hdiutil detach "$MOUNT" && break; sleep 3; done
     APP="$RUNNER_TEMP/StreamStitch.app"
     codesign --verify --deep --strict "$APP"
     tools_run "$APP/Contents/Resources/bin"
@@ -42,12 +46,13 @@ case "$TARGET" in
     tools_run /usr/libexec/streamstitch/bin
     stays_open xvfb-run -a streamstitch
     # The AppImage has to do without the packages of the deb.
-    sudo apt-get remove -y stream-stitch
+    sudo apt-get remove -y --auto-remove stream-stitch
     stays_open xvfb-run -a "$DIST"/*.AppImage --appimage-extract-and-run
     # This system cannot install an rpm, so only look inside.
     rpm -qp --requires "$DIST"/*.rpm
+    FILES="$(rpm -qlp "$DIST"/*.rpm)"
     for file in /usr/bin/streamstitch /usr/libexec/streamstitch/bin/{yt-dlp,ffmpeg}; do
-      rpm -qlp "$DIST"/*.rpm | grep -qx "$file" || die "$file is not in the rpm"
+      grep -qx "$file" <<<"$FILES" || die "$file is not in the rpm"
     done
     ;;
   x86_64-pc-windows-msvc)
@@ -59,7 +64,10 @@ case "$TARGET" in
     ls -R "$APP"
     tools_run "$APP/bin" .exe
     stays_open "$APP/streamstitch.exe"
+    # It goes on in a copy of itself after this returns.
     "$APP/uninstall.exe" /S
+    for _ in $(seq 30); do [ -e "$APP/streamstitch.exe" ] || break; sleep 2; done
+    [ ! -e "$APP/streamstitch.exe" ] || die "the setup does not uninstall"
     msiexec.exe /i "$(cygpath -w "$DIST"/*.msi)" /qn /norestart /l*v msi.log || { tail -40 msi.log; die "the msi does not install"; }
     APP="$(cygpath -u "$PROGRAMFILES")/StreamStitch"
     ls -R "$APP"
