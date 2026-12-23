@@ -269,10 +269,11 @@ impl Output {
         }
     }
 
-    fn saved(self) -> Result<Saved, AppError> {
-        // yt-dlp can name a file that it could not make.
-        let is_there = self.files.iter().all(|file| file.exists());
-        let Some(path) = self.files.last().filter(|_| is_there).cloned() else {
+    fn saved(mut self) -> Result<Saved, AppError> {
+        // yt-dlp can name a file that it could not make. Of a playlist, one can
+        // be moved away while the others are still coming.
+        self.files.retain(|file| file.exists());
+        let Some(path) = self.files.last().cloned() else {
             let text = "yt-dlp did not save any file.";
             return Err(AppError::Other(text.to_string()));
         };

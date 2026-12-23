@@ -286,6 +286,34 @@ fn two_videos_with_one_title_are_two_files() {
 }
 
 #[test]
+fn a_percent_sign_in_the_folder_is_kept() {
+    let (tmp, tool) = setup("yt-dlp", RECORD_ARGS);
+    let mut options = save_options(Container::Mp4, usual(None));
+    options.folder = tmp.path().join("100%(title)s");
+    save(
+        &ytdlp(tool.clone()),
+        &options,
+        &CancelToken::default(),
+        &|_| (),
+    )
+    .unwrap_err();
+    // yt-dlp does not read this one as a template.
+    assert_eq!(
+        args_of(&tool)[1],
+        format!("home:{}", options.folder.display())
+    );
+}
+
+#[test]
+fn a_playlist_is_saved_even_when_one_file_is_gone() {
+    let (tmp, result, _) = save_with(
+        r#"touch DIR/b.mp4; echo '[streamstitch:file] "DIR/a.mp4"'; echo '[streamstitch:file] "DIR/b.mp4"'"#,
+    );
+    let saved = result.unwrap();
+    assert_eq!((saved.path, saved.files), (tmp.path().join("b.mp4"), 1));
+}
+
+#[test]
 fn a_file_that_was_not_made_is_an_error() {
     let (_tmp, result, _) = save_with(r#"echo '[streamstitch:file] "/nowhere/v.mp4"'"#);
     assert_eq!(
@@ -813,6 +841,8 @@ fn a_failed_join_gives_the_line_that_says_why() {
     let tmp = tempfile::tempdir().unwrap();
     let body = r#"cat >&2 <<'END'
 ffmpeg version 9.1
+Input #0, mov, from 'Terror film.mp4':
+    title           : Could not sleep
 Stream mapping:
 [mp4 @ 0x7f8] Could not find tag for codec vorbis in stream #1, codec not currently supported in container
 [out#0/mp4 @ 0x7f9] Could not write header (incorrect codec parameters ?): Invalid argument

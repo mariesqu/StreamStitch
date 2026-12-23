@@ -168,7 +168,9 @@ impl Reason {
             Some((part, text)) if part.starts_with('[') => text.trim(),
             _ => line.trim(),
         };
-        if line.is_empty() {
+        // It first tells about the files, whose names can say anything.
+        let is_about_a_file = ["Input #", "Output #"].iter().any(|s| line.starts_with(s));
+        if line.is_empty() || is_about_a_file || line.contains(" : ") {
             return;
         }
         const SIGNS: [&str; 7] = [

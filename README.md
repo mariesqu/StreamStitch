@@ -82,7 +82,7 @@ The window is a list. Everything you save or join is a row in it, with its video
 3. Click **Save**. Or click **Choose…** to see first which qualities and languages the site offers, and their size.
 4. When it is done, click **Show file**.
 
-Videos go to your Downloads folder. If two videos have the same title, the second one is numbered. If a file with that name was there from before, the row says so and nothing is downloaded. **Settings** at the bottom changes that.
+Videos go to your Downloads folder. If two links in the list have the same title, the second file is numbered. If a file with that name was there from before, the row says so and nothing is downloaded. **Settings** at the bottom changes that.
 
 **For VIP / premium content:** Open **Settings** and pick the browser you're logged in with. If a video needs it, its row also offers this by itself.
 

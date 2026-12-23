@@ -169,7 +169,10 @@ pub fn name(path: &Path) -> String {
 /// such as `ytsearch1:how to fold a map`.
 pub fn links(text: &str) -> Vec<&str> {
     let is_link = |word: &str| word.contains("://") || word.contains('.');
-    if text.split_whitespace().any(is_link) {
+    // Such as `ytsearch1:`.
+    let is_search = |word: &str| word.contains(':') && !word.contains("://");
+    let mut words = text.split_whitespace();
+    if !words.clone().next().is_some_and(is_search) && words.any(is_link) {
         text.split_whitespace().collect()
     } else {
         Some(text.trim())
@@ -206,6 +209,7 @@ mod tests {
     fn links_are_told_from_a_search() {
         assert_eq!(links(" https://a/1\tb.com/2 "), ["https://a/1", "b.com/2"]);
         assert_eq!(links(" ytsearch1:how to fold "), ["ytsearch1:how to fold"]);
+        assert_eq!(links("ytsearch1:node.js talk"), ["ytsearch1:node.js talk"]);
         assert!(links("  ").is_empty());
     }
 

@@ -302,8 +302,9 @@ impl Controller {
             Some(_) => {
                 // The second half of a double click is on the row below, which
                 // has just moved up.
-                let last = self.removed_at.replace(Some(Instant::now()));
+                let last = self.removed_at.get();
                 if last.is_none_or(|at| at.elapsed() > DOUBLE_CLICK) {
+                    self.removed_at.set(Some(Instant::now()));
                     self.remove(id);
                 }
             }
