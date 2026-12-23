@@ -112,7 +112,7 @@ fn save_args(options: &SaveOptions, ffmpeg: Option<PathBuf>) -> Vec<String> {
         "--progress-template",
         "postprocess:[streamstitch:step] %(progress.{postprocessor,status})j",
         "--print",
-        "before_dl:[streamstitch:title] %(.{title,height,language,filename,playlist_count})j",
+        "before_dl:[streamstitch:title] %(.{title,height,language,filename,playlist_count,playlist_index})j",
         "--print",
         "after_move:[streamstitch:file] %(filepath)j",
         "--no-playlist",
@@ -292,6 +292,27 @@ fn videos_with_one_title_never_share_a_file() {
     });
     // Nothing unfinished is left.
     assert_eq!(fs::read_dir(&out).unwrap().count(), 4);
+}
+
+#[test]
+fn a_playlist_of_unknown_length_is_one_too() {
+    let (_tmp, result, _) = save_with(
+        r#"echo '[streamstitch:title] {"title": "One", "filename": "/x/One.mp4", "playlist_index": 1}'
+[ "$3" = -P ] || sleep 60
+echo 1 > "${2#home:}/One.mp4"; echo "[streamstitch:file] \"${2#home:}/One.mp4\"""#,
+    );
+    assert_eq!(result.unwrap().files, 1);
+}
+
+#[test]
+fn every_file_of_a_link_is_moved() {
+    // Should a site give several without calling it a playlist.
+    let (tmp, result, _) = save_with(
+        r#"for n in a b; do echo $n > "${2#home:}/$n.mp4"; echo "[streamstitch:file] \"${2#home:}/$n.mp4\""; done"#,
+    );
+    let out = tmp.path().join("out");
+    assert_eq!(result.unwrap().path, out.join("b.mp4"));
+    assert_eq!(fs::read_to_string(out.join("a.mp4")).unwrap().trim(), "a");
 }
 
 #[test]
@@ -512,21 +533,24 @@ END"#,
 
 #[test]
 fn a_file_that_is_already_there_is_not_new() {
-    let (tmp, saved, events) = save_with(
-        r#"cat <<'END'
-[streamstitch:title] {"title": "v"}
-[download] DIR/v.mp3 has already been downloaded
-[streamstitch:step] {"postprocessor": "ExtractAudio", "status": "started"}
-[streamstitch:file] "DIR/v.mp3"
-END
-printf 123 > DIR/v.mp3"#,
+    // yt-dlp first says the name before the conversion to MP3.
+    let (tmp, tool) = setup(
+        "yt-dlp",
+        r#"echo '[streamstitch:title] {"title": "v", "filename": "/x/v.m4a"}'; sleep 60"#,
     );
-    let saved = saved.unwrap();
+    let mut options = save_options(Container::Mp3, usual(None));
+    options.folder = tmp.path().join("out");
+    fs::create_dir(&options.folder).unwrap();
+    fs::write(options.folder.join("v.mp3"), "12345").unwrap();
+    let events = Jobs::default();
+    let cancel = CancelToken::default();
+    let start = Instant::now();
+    let saved = save(&ytdlp(tool), &options, &cancel, &|e| events.push(e)).unwrap();
+    assert!(start.elapsed() < Duration::from_secs(10));
     assert!(saved.already_there);
-    assert_eq!((saved.files, saved.size), (1, 3));
-    assert_eq!(saved.path, tmp.path().join("out/v.mp3"));
-    // Nothing is converted.
-    assert!(!events.all().contains(&JobEvent::Joining));
+    assert_eq!((saved.path, saved.size), (options.folder.join("v.mp3"), 5));
+    // The title only.
+    assert_eq!(events.without_logs().len(), 1);
 }
 
 #[test]

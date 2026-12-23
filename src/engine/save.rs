@@ -19,7 +19,7 @@ const STREAM: &str = concat!(
 );
 const STEP: &str = "postprocess:[streamstitch:step] %(progress.{postprocessor,status})j";
 const TITLE: &str =
-    "before_dl:[streamstitch:title] %(.{title,height,language,filename,playlist_count})j";
+    "before_dl:[streamstitch:title] %(.{title,height,language,filename,playlist_count,playlist_index})j";
 const FILE: &str = "after_move:[streamstitch:file] %(filepath)j";
 
 /// Saves what is at a link, with yt-dlp.
@@ -165,11 +165,12 @@ fn attempt(
         }
         error => error,
     })?;
-    let mut saved = output.saved()?;
     if !is_playlist {
-        saved.path = place.put(&saved.path, &options.folder, &options.url)?;
+        for file in output.files.iter_mut().filter(|file| file.exists()) {
+            *file = place.put(file, &options.folder, &options.url)?;
+        }
     }
-    Ok(Some(saved))
+    output.saved().map(Some)
 }
 
 /// The name after the conversion that the arguments ask for.
@@ -279,7 +280,9 @@ impl Output {
         match kind {
             "title" => {
                 self.streamed = false;
-                let is_single = data["playlist_count"].is_null();
+                // A channel may not say how many it has.
+                let keys = ["playlist_count", "playlist_index"];
+                let is_single = keys.iter().all(|key| data[*key].is_null());
                 let name = Path::new(data["filename"].as_str().unwrap_or_default()).file_name();
                 self.name = if is_single {
                     name.map(|name| Some(name.into()))
