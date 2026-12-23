@@ -1,0 +1,124 @@
+export enum Mark { download, clock, done, warning, join, folder, stopped }
+export enum Tone { plain, quiet, good, bad }
+// What the open row shows of its two threads.
+export enum Grid { none, threads, choose, files }
+
+export struct Thread {
+    shown: bool,
+    text: string,
+    end: string,
+    // From 0 to 1, or below 0 when the size is not known.
+    filled: float,
+    // Of a file on the disk: it has been picked.
+    picked: bool,
+}
+
+export struct Chip { label: string, size: string, on: bool, enabled: bool }
+
+// One video of a folder.
+export struct Pair { mark: Mark, tone: Tone, title: string, note: string, side: string, saved: bool }
+
+export struct Row {
+    id: int,
+    mark: Mark,
+    tone: Tone,
+    title: string,
+    note: string,
+    side: string,
+    // The one button of a closed row.
+    action: string,
+    open: bool,
+    // The thin line with the two threads, for a closed row.
+    line: bool,
+    line-label: string,
+
+    message: string,
+    grid: Grid,
+    video: Thread,
+    audio: Thread,
+    // The third line of the grid: the file that will be saved.
+    out: string,
+    out-size: string,
+    // False while it is only a promise.
+    out-ready: bool,
+    videos: [Chip],
+    audios: [Chip],
+    // The files can be changed.
+    editable: bool,
+
+    // The buttons below, each hidden when its text is empty.
+    browser: int, // below 0 when it is not asked
+    primary: string,
+    primary-on: bool,
+    reason: string,
+    place: string,
+    show-file: string,
+    log-button: string,
+    can-update: bool,
+    can-remove: bool,
+
+    pairs: [Pair],
+    log-shown: bool,
+    log: string,
+}
+
+// Everything the window shares with the Rust side.
+export global App {
+    in property <[Row]> rows;
+    // Counts the times rows were added.
+    in property <int> added;
+
+    in-out property <string> links;
+    in property <[string]> usuals;
+    in property <int> usual;
+    // What went wrong with the last click, or empty.
+    in property <string> notice;
+
+    // The status line.
+    in property <string> status;
+    in property <string> ytdlp;
+    in property <bool> ytdlp-missing;
+    in property <bool> ffmpeg-missing;
+    in property <bool> updating;
+    in property <string> update-text;
+    in property <bool> update-failed;
+
+    in-out property <bool> settings-open;
+    in property <string> folder;
+    // What to sign in with, without and with a first "None".
+    in property <[string]> browsers;
+    in property <[string]> browsers-or-none;
+    in property <int> browser;
+
+    callback save();
+    callback choose();
+    callback links-edited();
+    callback set-usual(index: int);
+    callback join-files();
+    callback join-folder();
+
+    callback toggle(id: int);
+    callback act(id: int);
+    callback go(id: int);
+    callback choose-video(id: int, index: int);
+    callback choose-audio(id: int, index: int);
+    callback set-row-browser(id: int, index: int);
+    callback change-place(id: int);
+    callback change-video(id: int);
+    callback change-audio(id: int);
+    callback change-output(id: int);
+    callback show-file(id: int);
+    callback show-pair(id: int, index: int);
+    callback toggle-log(id: int);
+    callback copy-log(id: int);
+    callback remove(id: int);
+
+    callback update-ytdlp();
+    callback stop-update();
+    callback close-update();
+
+    callback change-folder();
+    callback set-browser(index: int);
+    // Messages from the worker threads are waiting.
+    callback drain();
+}

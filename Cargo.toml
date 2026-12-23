@@ -1,0 +1,140 @@
+[package]
+name = "streamstitch"
+version = "2.0.0"
+description = "Download and merge video + audio streams from 1000+ sites"
+authors = ["Mario"]
+license = "MIT"
+repository = "https://github.com/mariesqu/StreamStitch"
+edition = "2021"
+# Slint 1.19 needs it.
+rust-version = "1.95"
+publish = false
+
+[build-dependencies]
+slint-build = "~1.19.1"
+# Embeds the icon into the Windows exe.
+winresource = "0.1"
+
+[dependencies]
+# UI. The same Slint version, backend and renderer as Quill.
+slint      = { version = "~1.19.1", features = ["compat-1-2", "backend-winit", "renderer-winit-skia", "raw-window-handle-06"] }
+arboard    = "3"
+rfd        = "0.14"
+
+serde_json = "1"
+tempfile   = "3"
+thiserror  = "2"
+walkdir    = "2"
+
+# The yt-dlp update. `ureq` checks certificates as the system does.
+dirs = "7"
+sha2 = "0.11"
+ureq = { version = "3.6", default-features = false, features = ["rustls", "platform-verifier", "win-system-proxy"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+png = "0.17"
+
+[profile.release]
+codegen-units = 1
+lto           = true
+opt-level     = "s"
+strip         = true
+
+# The installers, made by scripts/package.sh. It puts the tools for the target
+# in target/package/resources/bin.
+[package.metadata.packager]
+product-name     = "StreamStitch"
+identifier       = "com.streamstitch.app"
+publisher        = "streamstitch" # the installers of v1.0.0 have it: keep it to replace them
+category         = "Video"
+homepage         = "https://github.com/mariesqu/StreamStitch"
+long-description = "Paste a URL, pick a quality and get a single video file. It also merges separate video and audio files. yt-dlp and ffmpeg are included."
+icons = [
+    "resources/icons/32x32.png",
+    "resources/icons/128x128.png",
+    "resources/icons/128x128@2x.png",
+    "resources/icons/icon.icns",
+    "resources/icons/icon.ico",
+]
+resources = [{ src = "target/package/resources", target = "" }]
+before-each-package-command = "sh packaging/macos/sign-app.sh"
+
+[package.metadata.packager.macos]
+minimum-system-version = "12.0" # the bundled ffmpeg needs it
+
+[package.metadata.packager.wix]
+template = "packaging/windows/main.wxs"
+
+[package.metadata.packager.nsis]
+installer-icon = "resources/icons/icon.ico"
+# v1.0.0 had the tools next to the exe. Installing over it would leave them.
+preinstall-section = '''
+Section RemoveOldTools
+  Delete "$INSTDIR\ffmpeg.exe"
+  Delete "$INSTDIR\yt-dlp.exe"
+SectionEnd
+'''
+
+[package.metadata.packager.deb]
+package-name     = "stream-stitch" # as in v1.0.0, so that it is upgraded
+section          = "video"
+desktop-template = "packaging/linux/streamstitch.desktop"
+# Not as resources: those go to usr/lib, where linuxdeploy rewrites every
+# program for the AppImage, which breaks yt-dlp.
+files = { "target/package/linux/bin" = "usr/libexec/streamstitch/bin" }
+depends = [
+    # Linked. The libc version is that of Ubuntu 22.04, where it is built.
+    "libc6 (>= 2.35)", "libgcc-s1", "libstdc++6", "libfontconfig1", "libfreetype6",
+    # Loaded at run time: keyboard, X11, OpenGL, Wayland.
+    "libxkbcommon0", "libxkbcommon-x11-0",
+    "libx11-6", "libx11-xcb1", "libxcb1", "libxcursor1", "libxi6",
+    "libegl1", "libgl1",
+    "libwayland-client0", "libwayland-egl1",
+    # The yt-dlp update.
+    "ca-certificates",
+    # The file dialogs.
+    "xdg-desktop-portal | zenity",
+]
+
+[package.metadata.packager.appimage]
+files = { "target/package/linux/bin" = "usr/libexec/streamstitch/bin" }
+# Loaded at run time, so linuxdeploy does not see them. The rest is on any desktop.
+libs = ["libxkbcommon.so.0", "libxkbcommon-x11.so.0", "libXcursor.so.1", "libXi.so.6"]
+
+[package.metadata.generate-rpm]
+name       = "stream-stitch" # as in v1.0.0, so that it is upgraded
+release    = "1"
+require-sh = false
+assets = [
+    { source = "target/release/streamstitch", dest = "/usr/bin/streamstitch", mode = "755" },
+    { source = "target/package/linux/bin/yt-dlp", dest = "/usr/libexec/streamstitch/bin/yt-dlp", mode = "755" },
+    { source = "target/package/linux/bin/ffmpeg", dest = "/usr/libexec/streamstitch/bin/ffmpeg", mode = "755" },
+    { source = "packaging/linux/streamstitch.desktop", dest = "/usr/share/applications/streamstitch.desktop", mode = "644" },
+    { source = "resources/icons/32x32.png", dest = "/usr/share/icons/hicolor/32x32/apps/streamstitch.png", mode = "644" },
+    { source = "resources/icons/128x128.png", dest = "/usr/share/icons/hicolor/128x128/apps/streamstitch.png", mode = "644" },
+    { source = "resources/icons/128x128@2x.png", dest = "/usr/share/icons/hicolor/256x256/apps/streamstitch.png", mode = "644" },
+]
+
+# Only what is loaded at run time: cargo-generate-rpm finds the linked ones.
+[package.metadata.generate-rpm.requires]
+"libxkbcommon.so.0()(64bit)"     = "*"
+"libxkbcommon-x11.so.0()(64bit)" = "*"
+"libX11.so.6()(64bit)"           = "*"
+"libX11-xcb.so.1()(64bit)"       = "*"
+"libxcb.so.1()(64bit)"           = "*"
+"libXcursor.so.1()(64bit)"       = "*"
+"libXi.so.6()(64bit)"            = "*"
+"libEGL.so.1()(64bit)"           = "*"
+"libGL.so.1()(64bit)"            = "*"
+"libwayland-client.so.0()(64bit)" = "*"
+"libwayland-egl.so.1()(64bit)"    = "*"
+
+# The yt-dlp update.
+"ca-certificates" = "*"
+
+# The file dialogs.
+[package.metadata.generate-rpm.recommends]
+xdg-desktop-portal = "*"

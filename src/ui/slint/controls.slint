@@ -1,0 +1,458 @@
+import { Theme } from "theme.slint";
+import { Mark, Tone } from "bridge.slint";
+
+export enum Variant { outline, primary, link }
+
+// Where the keyboard went, so that the list can scroll there.
+export global Focus {
+    in-out property <int> moves;
+    in-out property <length> top;
+    in-out property <length> height;
+    public function moved(top: length, height: length) {
+        self.top = top;
+        self.height = height;
+        self.moves += 1;
+    }
+}
+
+export component FocusRing inherits Rectangle {
+    in property <length> offset: 4px;
+    Rectangle {
+        x: -root.offset;
+        y: -root.offset;
+        width: parent.width + 2 * root.offset;
+        height: parent.height + 2 * root.offset;
+        border-width: 2px;
+        border-color: Theme.accent;
+        border-radius: Theme.radius + root.offset;
+    }
+}
+
+// What every clickable control shares: pointer, keyboard focus and its ring.
+export component Pressable inherits Rectangle {
+    in property <bool> enabled: true;
+    in property <bool> in-list;
+    in property <length> ring-offset: 4px;
+    // The last click came from the keyboard.
+    out property <bool> by-key;
+    out property <bool> hovered: touch.has-hover && root.enabled;
+    callback clicked();
+
+    border-radius: Theme.radius;
+    forward-focus: scope;
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => {
+            root.by-key = false;
+            root.clicked();
+        }
+    }
+
+    scope := FocusScope {
+        enabled: root.enabled;
+        focus-on-click: false;
+        focus-gained => {
+            if (root.in-list) {
+                Focus.moved(root.absolute-position.y, root.height);
+            }
+        }
+        key-pressed(event) => {
+            if (event.modifiers.control || event.modifiers.alt || event.modifiers.meta
+                || (event.text != " " && event.text != Key.Return)) {
+                return reject;
+            }
+            // Holding the key must not press what the first press uncovered.
+            if (!event.repeat) {
+                root.by-key = true;
+                root.clicked();
+            }
+            accept
+        }
+    }
+
+    @children
+
+    if root.enabled && scope.has-focus: FocusRing { offset: root.ring-offset; }
+}
+
+export component Btn inherits Pressable {
+    in property <string> label;
+    in property <string> description: root.label;
+    in property <Variant> variant: Variant.outline;
+    in property <length> font-size: Theme.size-body;
+    in property <length> side: root.variant == Variant.link ? 8px : 13px;
+    in property <image> icon;
+
+    accessible-role: button;
+    accessible-label: root.description;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if (root.enabled) { root.clicked(); } }
+
+    height: 36px;
+    width: content.preferred-width;
+    opacity: root.enabled ? 1 : 0.45;
+    border-width: root.variant == Variant.outline ? 1px : 0px;
+    border-color: Theme.edge;
+    background: root.variant == Variant.primary ? (root.hovered ? Theme.accent-hover : Theme.accent)
+        : root.hovered ? Theme.sunk : transparent;
+
+    content := HorizontalLayout {
+        padding-left: root.side;
+        padding-right: root.side;
+        spacing: 8px;
+        if root.icon.width > 0: VerticalLayout {
+            alignment: center;
+            Image {
+                width: 18px;
+                height: 18px;
+                source: root.icon;
+                colorize: label.color;
+                accessible-role: none;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            label := Text {
+                text: root.label;
+                color: root.variant == Variant.primary ? Theme.on-accent : Theme.text;
+                font-size: root.font-size;
+                font-weight: root.variant == Variant.primary ? Theme.semibold : 400;
+                horizontal-alignment: center;
+                accessible-role: none;
+                if root.variant == Variant.link: Rectangle {
+                    y: parent.height - 1px;
+                    height: 1px;
+                    background: Theme.text;
+                }
+            }
+        }
+    }
+}
+
+export component Icon inherits Image {
+    in property <Mark> mark;
+    in property <Tone> tone;
+    width: 18px;
+    height: 18px;
+    accessible-role: none;
+    colorize: root.tone == Tone.good ? Theme.good
+        : root.tone == Tone.bad ? Theme.bad
+        : root.tone == Tone.quiet ? Theme.quiet
+        : Theme.text;
+    source: root.mark == Mark.download ? @image-url("icons/download.svg")
+        : root.mark == Mark.clock ? @image-url("icons/clock.svg")
+        : root.mark == Mark.done ? @image-url("icons/done.svg")
+        : root.mark == Mark.warning ? @image-url("icons/warning.svg")
+        : root.mark == Mark.join ? @image-url("icons/join.svg")
+        : root.mark == Mark.folder ? @image-url("icons/folder.svg")
+        : @image-url("icons/stopped.svg");
+}
+
+export component LineInput inherits Rectangle {
+    in-out property <string> text <=> input.text;
+    in property <string> placeholder;
+    in property <string> label;
+    callback accepted <=> input.accepted;
+    callback edited <=> input.edited;
+
+    height: 40px;
+    horizontal-stretch: 1;
+    min-width: 120px;
+    background: Theme.field;
+    border-radius: Theme.radius;
+    border-width: 1px;
+    border-color: Theme.edge;
+    forward-focus: input;
+
+    ContextMenuArea {
+        Menu {
+            MenuItem { title: "Cut"; activated => { input.cut(); } }
+            MenuItem { title: "Copy"; activated => { input.copy(); } }
+            MenuItem { title: "Paste"; activated => { input.paste(); } }
+            MenuItem { title: "Select All"; activated => { input.select-all(); } }
+        }
+
+        view := Rectangle {
+            x: 12px;
+            width: parent.width - 24px;
+            clip: true;
+
+            if input.text == "": Text {
+                x: 0;
+                width: 100%;
+                text: root.placeholder;
+                color: Theme.quiet;
+                font-size: Theme.size-body;
+                vertical-alignment: center;
+                overflow: elide;
+                accessible-role: none;
+            }
+
+            input := TextInput {
+                // Keeps the cursor in view when the text is wider than the field.
+                property <length> scroll: 0px;
+                x: min(0px, max(view.width - self.width, self.scroll));
+                width: max(view.width, self.preferred-width + self.text-cursor-width);
+                height: 100%;
+                single-line: true;
+                vertical-alignment: center;
+                color: Theme.text;
+                font-size: Theme.size-body;
+                selection-background-color: Theme.video-tint;
+                selection-foreground-color: Theme.text;
+                accessible-role: text-input;
+                accessible-label: root.label;
+                accessible-placeholder-text: root.placeholder;
+                accessible-value: self.text;
+
+                cursor-position-changed(at) => {
+                    if (at.x + self.scroll < 0px) {
+                        self.scroll = -at.x;
+                    } else if (at.x + self.scroll > view.width - self.text-cursor-width) {
+                        self.scroll = view.width - at.x - self.text-cursor-width;
+                    }
+                }
+            }
+        }
+    }
+    if input.has-focus: FocusRing { offset: 1px; }
+}
+
+// What a menu or a select shows when it is open.
+component Options inherits Rectangle {
+    in property <[string]> labels;
+    // Below 0 in a menu, where nothing stays chosen.
+    in property <int> chosen-index: -1;
+    out property <length> full-height: root.labels.length * 32px + 10px;
+    callback chosen(index: int);
+
+    property <int> current;
+    property <int> last: root.labels.length - 1;
+
+    public function open() {
+        root.current = max(0, root.chosen-index);
+        scope.focus();
+    }
+
+    background: Theme.window;
+    border-width: 1px;
+    border-color: Theme.edge;
+    border-radius: Theme.radius;
+    accessible-role: list;
+
+    scope := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.DownArrow || event.text == Key.Tab) {
+                root.current = root.current >= root.last ? 0 : root.current + 1;
+            } else if (event.text == Key.UpArrow || event.text == Key.Backtab) {
+                root.current = root.current <= 0 ? root.last : root.current - 1;
+            } else if (event.text == Key.Home) {
+                root.current = 0;
+            } else if (event.text == Key.End) {
+                root.current = root.last;
+            } else if (event.text == Key.Return || event.text == " ") {
+                if (!event.repeat) {
+                    root.chosen(root.current);
+                }
+            } else {
+                return reject; // Escape closes the popup
+            }
+            accept
+        }
+    }
+
+    VerticalLayout {
+        padding: 5px;
+        for label[index] in root.labels: Rectangle {
+            property <bool> is-chosen: index == root.chosen-index;
+            height: 32px;
+            border-radius: 5px;
+            background: index == root.current ? Theme.sunk : transparent;
+            border-width: index == root.current ? 2px : 0px;
+            border-color: Theme.accent;
+            accessible-role: list-item;
+            accessible-label: label;
+            accessible-item-selectable: true;
+            accessible-item-selected: self.is-chosen;
+            accessible-action-default => { root.chosen(index); }
+            HorizontalLayout {
+                padding-left: 9px;
+                padding-right: 9px;
+                spacing: 8px;
+                Text {
+                    text: label;
+                    color: Theme.text;
+                    font-size: Theme.size-body;
+                    font-weight: is-chosen ? Theme.semibold : 400;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    accessible-role: none;
+                }
+            }
+            TouchArea {
+                changed has-hover => { if (self.has-hover) { root.current = index; } }
+                clicked => { root.chosen(index); }
+            }
+        }
+    }
+}
+
+// One choice out of several, in a list that opens. The choice is kept by the
+// owner: this control may be rebuilt at any time.
+export component Select inherits Pressable {
+    in property <string> label;
+    in property <[string]> options;
+    in property <int> index;
+    callback chosen(index: int);
+
+    accessible-role: combobox;
+    accessible-label: root.label;
+    accessible-value: root.options[root.index];
+    accessible-enabled: root.enabled;
+    accessible-expandable: true;
+    accessible-expanded: popup.is-open;
+    accessible-action-default => { popup.show(); }
+
+    height: 36px;
+    border-width: 1px;
+    border-color: Theme.edge;
+    background: root.hovered ? Theme.sunk : Theme.field;
+    clicked => { popup.show(); }
+
+    HorizontalLayout {
+        padding-left: 11px;
+        padding-right: 8px;
+        spacing: 4px;
+        Text {
+            text: root.options[root.index];
+            color: Theme.text;
+            font-size: Theme.size-body;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+            accessible-role: none;
+        }
+        VerticalLayout {
+            alignment: center;
+            Image {
+                width: 14px;
+                height: 14px;
+                source: @image-url("icons/down.svg");
+                colorize: Theme.text;
+                accessible-role: none;
+            }
+        }
+    }
+
+    popup := PopupWindow {
+        x: 0;
+        y: root.height + 4px;
+        width: max(root.width, 130px);
+        height: list.full-height;
+        close-policy: close-on-click-outside;
+        init => { list.open(); }
+        list := Options {
+            accessible-label: root.label;
+            labels: root.options;
+            chosen-index: root.index;
+            chosen(index) => {
+                popup.close();
+                root.chosen(index);
+            }
+        }
+    }
+}
+
+// A button that opens a menu of commands.
+export component MenuBtn inherits Btn {
+    in property <[string]> commands;
+    callback chosen(index: int);
+
+    accessible-expandable: true;
+    accessible-expanded: popup.is-open;
+    clicked => { popup.show(); }
+
+    popup := PopupWindow {
+        x: root.width - self.width;
+        y: root.height + 4px;
+        width: 190px;
+        height: list.full-height;
+        close-policy: close-on-click-outside;
+        init => { list.open(); }
+        list := Options {
+            accessible-label: root.description;
+            labels: root.commands;
+            chosen(index) => {
+                popup.close();
+                root.chosen(index);
+            }
+        }
+    }
+}
+
+// Scrolls with the wheel, the bar and `reveal`.
+export component Scroller inherits Rectangle {
+    in property <length> content-height;
+    out property <length> position: -view.content-y;
+    out property <length> range: max(0px, view.content-height - view.height);
+
+    property <length> thumb: max(28px, bar.height * (view.height / max(1px, view.content-height)));
+    property <length> room: max(1px, bar.height - root.thumb);
+
+    // By the user, not by `scroll-to`.
+    callback scrolled();
+
+    public function scroll-to(position: length) {
+        view.content-y = -clamp(position, 0px, root.range);
+    }
+
+    // `top` is in the window, as `absolute-position` is.
+    public function reveal(top: length, height: length) {
+        if (top < root.absolute-position.y + 8px) {
+            root.scroll-to(root.position + top - root.absolute-position.y - 8px);
+        } else if (top + height > root.absolute-position.y + root.height - 8px) {
+            root.scroll-to(root.position + top + height - root.absolute-position.y - root.height + 8px);
+        }
+    }
+
+    // The content may have become shorter.
+    changed range => { root.scroll-to(root.position); }
+
+    view := Flickable {
+        mouse-drag-pan-enabled: false;
+        content-width: self.width;
+        content-height: max(self.height, root.content-height);
+        flicked => { root.scrolled(); }
+        @children
+    }
+
+    bar := Rectangle {
+        x: parent.width - 11px;
+        y: 3px;
+        width: 10px;
+        height: parent.height - 6px;
+        visible: root.range > 0px;
+        Rectangle {
+            x: 3px;
+            y: root.room * (root.position / max(1px, root.range));
+            width: drag.has-hover || drag.pressed ? 6px : 4px;
+            height: root.thumb;
+            border-radius: self.width / 2;
+            background: Theme.edge;
+        }
+        drag := TouchArea {
+            property <length> start;
+            pointer-event(event) => {
+                if (event.kind == PointerEventKind.down) {
+                    self.start = root.position;
+                }
+            }
+            moved => {
+                root.scroll-to(self.start + (self.mouse-y - self.pressed-y) * (root.range / root.room));
+                root.scrolled();
+            }
+        }
+    }
+}

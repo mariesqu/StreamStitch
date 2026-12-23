@@ -1,14 +1,9 @@
-# Dependencies
-node_modules/
-
 # Build output
-dist/
+/target/
+/dist/
 
-# Rust target
-src-tauri/target/
-
-# Sidecar binaries (downloaded per platform)
-src-tauri/binaries/
+# yt-dlp and ffmpeg, downloaded per platform
+/binaries/
 
 # IDE
 .vscode/

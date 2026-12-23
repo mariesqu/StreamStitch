@@ -1,0 +1,324 @@
+import { Theme } from "theme.slint";
+import { App, Grid, Mark, Pair, Row, Tone } from "bridge.slint";
+import { Btn, Focus, FocusRing, Icon, Pressable, Scroller, Select, Variant } from "controls.slint";
+import { ThinLine, Threads } from "threads.slint";
+
+component ListBtn inherits Btn {
+    in-list: true;
+}
+
+// The two lines of text of a row.
+component Names inherits VerticalLayout {
+    in property <string> title;
+    in property <string> note;
+    in property <int> weight: Theme.semibold;
+    alignment: center;
+    horizontal-stretch: 1;
+    Text {
+        height: Theme.text-line;
+        text: root.title;
+        color: Theme.text;
+        font-size: Theme.size-body;
+        font-weight: root.weight;
+        vertical-alignment: center;
+        overflow: elide;
+        accessible-role: none;
+    }
+    if root.note != "": Text {
+        height: Theme.text-line;
+        text: root.note;
+        color: Theme.quiet;
+        font-size: Theme.size-body;
+        vertical-alignment: center;
+        overflow: elide;
+        accessible-role: none;
+    }
+    @children
+}
+
+component Side inherits Text {
+    color: Theme.quiet;
+    font-size: Theme.size-body;
+    vertical-alignment: center;
+    overflow: elide;
+}
+
+component PairView inherits Rectangle {
+    in property <Pair> pair;
+    callback show();
+
+    min-height: 46px;
+    HorizontalLayout {
+        padding-left: 52px;
+        padding-right: Theme.edge-space;
+        padding-top: 4px;
+        padding-bottom: 4px;
+        spacing: 12px;
+        VerticalLayout {
+            width: 24px;
+            alignment: center;
+            Icon { mark: root.pair.mark; tone: root.pair.tone; x: 0; }
+        }
+        Names {
+            title: root.pair.title;
+            note: root.pair.note;
+            weight: 400;
+        }
+        Side { width: 210px; text: root.pair.side; }
+        Rectangle {
+            width: 114px;
+            if root.pair.saved: ListBtn {
+                x: parent.width - self.width;
+                height: 32px;
+                side: 11px;
+                label: "Show file";
+                description: "Show file: " + root.pair.title;
+                clicked => { root.show(); }
+            }
+        }
+    }
+    Rectangle {
+        x: 36px;
+        y: parent.height - 1px;
+        width: parent.width - self.x;
+        height: 1px;
+        background: Theme.line;
+    }
+}
+
+component Log inherits Rectangle {
+    in property <string> text;
+    height: 190px;
+    background: Theme.field;
+    border-radius: Theme.radius;
+    border-width: 1px;
+    border-color: Theme.edge;
+
+    view := Scroller {
+        // Follows the newest line, until the user scrolls up.
+        property <bool> at-end: true;
+        scrolled => { self.at-end = self.position >= self.range - 4px; }
+        init => { self.scroll-to(self.range); }
+        changed range => { if (self.at-end) { self.scroll-to(self.range); } }
+
+        x: 1px;
+        y: 6px;
+        width: parent.width - 2px;
+        height: parent.height - 12px;
+        content-height: input.preferred-height;
+
+        input := TextInput {
+            x: 11px;
+            y: 0;
+            width: view.width - 26px;
+            height: max(view.height, self.preferred-height);
+            text: root.text;
+            read-only: true;
+            single-line: false;
+            wrap: word-wrap;
+            page-height: view.height;
+            font-family: Theme.mono;
+            font-size: Theme.size-small;
+            color: Theme.text;
+            selection-background-color: Theme.video-tint;
+            selection-foreground-color: Theme.text;
+            accessible-role: text-input;
+            accessible-label: "Log";
+            accessible-read-only: true;
+            accessible-value: self.text;
+            changed has-focus => {
+                if (self.has-focus) {
+                    Focus.moved(root.absolute-position.y, root.height);
+                }
+            }
+            cursor-position-changed(at) => {
+                if (self.has-focus) {
+                    view.show-line(at.y);
+                }
+            }
+        }
+        function show-line(y: length) {
+            if (y < self.position) {
+                self.scroll-to(y);
+            } else if (y + 18px > self.position + self.height) {
+                self.scroll-to(y + 18px - self.height);
+            }
+            self.scrolled();
+        }
+    }
+    if input.has-focus: FocusRing { offset: 1px; }
+}
+
+export component RowView inherits Rectangle {
+    in property <Row> item;
+
+    background: root.item.open ? Theme.sunk : transparent;
+    accessible-role: list-item;
+    accessible-label: root.item.title;
+
+    VerticalLayout {
+        header := Pressable {
+            in-list: true;
+            ring-offset: -3px;
+            accessible-role: button;
+            accessible-label: root.item.title + ". " + root.item.note + ". " + root.item.side;
+            accessible-expandable: true;
+            accessible-expanded: root.item.open;
+            accessible-action-default => { self.clicked(); }
+            clicked => { App.toggle(root.item.id); }
+            min-height: 66px;
+
+            HorizontalLayout {
+                padding: Theme.edge-space;
+                padding-top: 11px;
+                padding-bottom: 11px;
+                spacing: 12px;
+                VerticalLayout {
+                    width: 24px;
+                    alignment: center;
+                    Icon { mark: root.item.mark; tone: root.item.tone; x: 0; }
+                }
+                Names {
+                    padding-top: 4px;
+                    padding-bottom: 4px;
+                    title: root.item.title;
+                    note: root.item.note;
+                    if root.item.line: VerticalLayout {
+                        padding-top: 8px;
+                        ThinLine {
+                            video: root.item.video;
+                            audio: root.item.audio;
+                            label: root.item.line-label;
+                        }
+                    }
+                }
+                Side { width: 210px; text: root.item.side; }
+                Rectangle {
+                    width: 150px;
+                    if root.item.action != "": ListBtn {
+                        x: parent.width - self.width;
+                        height: 32px;
+                        side: 11px;
+                        label: root.item.action;
+                        description: root.item.action + ": " + root.item.title;
+                        clicked => { App.act(root.item.id); }
+                    }
+                }
+            }
+        }
+
+        if root.item.open: VerticalLayout {
+            padding-top: 2px;
+            padding-bottom: 16px;
+
+            if root.item.message != "": VerticalLayout {
+                padding-left: 52px;
+                padding-right: Theme.edge-space;
+                padding-bottom: 10px;
+                Text {
+                    text: root.item.message;
+                    color: Theme.text;
+                    font-size: Theme.size-body;
+                    line-height-factor: Theme.line-height;
+                    min-width: 0px; // a path may be one long word
+                    wrap: word-wrap;
+                }
+            }
+
+            if root.item.grid != Grid.none: Threads {
+                padding-left: 52px;
+                padding-right: Theme.edge-space;
+                padding-bottom: 13px;
+                item: root.item;
+            }
+
+            HorizontalLayout {
+                padding-left: root.item.grid == Grid.none ? 52px : 116px;
+                padding-right: Theme.edge-space;
+                spacing: 10px;
+                alignment: start;
+                if root.item.browser >= 0: Select {
+                    in-list: true;
+                    width: 104px;
+                    label: "Browser to sign in with";
+                    options: App.browsers-or-none;
+                    index: root.item.browser;
+                    chosen(index) => { App.set-row-browser(root.item.id, index); }
+                }
+                if root.item.primary != "": ListBtn {
+                    variant: Variant.primary;
+                    label: root.item.primary;
+                    enabled: root.item.primary-on;
+                    clicked => {
+                        // This button goes away, and the keyboard with it.
+                        if (self.by-key) {
+                            header.focus();
+                        }
+                        App.go(root.item.id);
+                    }
+                }
+                if root.item.reason != "": Side { text: root.item.reason; }
+                if root.item.show-file != "": ListBtn {
+                    label: root.item.show-file;
+                    clicked => { App.show-file(root.item.id); }
+                }
+                if root.item.place != "": Side { text: root.item.place; }
+                if root.item.place != "": ListBtn {
+                    variant: Variant.link;
+                    side: 0px;
+                    label: "Change";
+                    description: "Change the folder";
+                    clicked => { App.change-place(root.item.id); }
+                }
+                if root.item.can-update: ListBtn {
+                    label: "Update yt-dlp";
+                    clicked => { App.update-ytdlp(); }
+                }
+                if root.item.log-button != "": ListBtn {
+                    variant: Variant.link;
+                    side: 0px;
+                    label: root.item.log-button;
+                    clicked => { App.toggle-log(root.item.id); }
+                }
+                if root.item.log-shown: ListBtn {
+                    variant: Variant.link;
+                    side: 0px;
+                    label: "Copy log";
+                    clicked => { App.copy-log(root.item.id); }
+                }
+                if root.item.can-remove: ListBtn {
+                    variant: Variant.link;
+                    side: 0px;
+                    label: "Remove from the list";
+                    clicked => { App.remove(root.item.id); }
+                }
+            }
+
+            if root.item.pairs.length > 0: VerticalLayout {
+                padding-top: 10px;
+                for pair[index] in root.item.pairs: PairView {
+                    pair: pair;
+                    show => { App.show-pair(root.item.id, index); }
+                }
+            }
+
+            if root.item.log-shown: VerticalLayout {
+                padding-top: 12px;
+                padding-left: 52px;
+                padding-right: Theme.edge-space;
+                Log { text: root.item.log; }
+            }
+        }
+    }
+
+    if root.item.open: Rectangle {
+        x: 0;
+        width: 3px;
+        background: Theme.text;
+    }
+    Rectangle {
+        y: parent.height - 1px;
+        height: 1px;
+        background: Theme.line;
+    }
+}

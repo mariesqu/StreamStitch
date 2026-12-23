@@ -1,0 +1,71 @@
+import { Theme } from "theme.slint";
+import { App, Chip, Grid, Mark, Pair, Row, Thread, Tone } from "bridge.slint";
+import { Focus, Scroller } from "controls.slint";
+import { Empty, SettingsPanel } from "panels.slint";
+import { RowView } from "row.slint";
+import { StatusBar } from "status_bar.slint";
+import { TopBar } from "top_bar.slint";
+
+export { App, Chip, Grid, Mark, Pair, Row, Theme, Thread, Tone }
+
+export component MainWindow inherits Window {
+    title: "StreamStitch";
+    icon: @image-url("../../../resources/icons/128x128.png");
+    background: Theme.window;
+    preferred-width: 800px;
+    preferred-height: 700px;
+    min-width: 700px;
+    min-height: 600px;
+    default-font-size: Theme.size-body;
+
+    // For tests.
+    out property <length> list-position: list.position;
+    out property <length> list-range: list.range;
+
+    function close-settings() {
+        App.settings-open = false;
+        status.focus-settings();
+    }
+
+    VerticalLayout {
+        TopBar { }
+        Rectangle {
+            vertical-stretch: 1;
+            clip: true;
+
+            if App.rows.length == 0 && !App.settings-open: Empty { }
+
+            list := Scroller {
+                visible: App.rows.length > 0 && !App.settings-open;
+                content-height: rows.preferred-height;
+
+                property <int> added: App.added;
+                changed added => { self.scroll-to(0px); }
+                property <int> moves: Focus.moves;
+                changed moves => { self.reveal(Focus.top, Focus.height); }
+
+                rows := VerticalLayout {
+                    width: list.width;
+                    alignment: start;
+                    accessible-role: AccessibleRole.list;
+                    accessible-label: "Videos";
+                    for row in App.rows: RowView { item: row; }
+                }
+            }
+
+            if App.settings-open: SettingsPanel {
+                init => { self.focus(); }
+                closed => { root.close-settings(); }
+            }
+        }
+        status := StatusBar {
+            settings-clicked => {
+                if (App.settings-open) {
+                    root.close-settings();
+                } else {
+                    App.settings-open = true;
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,106 @@
+import { Theme } from "theme.slint";
+import { App } from "bridge.slint";
+import { Btn, Variant } from "controls.slint";
+
+component Fact inherits Text {
+    font-size: Theme.size-status;
+    color: Theme.quiet;
+    vertical-alignment: center;
+}
+
+component StatusBtn inherits Btn {
+    height: 28px;
+    variant: Variant.link;
+    font-size: Theme.size-status;
+}
+
+export component StatusBar inherits VerticalLayout {
+    callback settings-clicked();
+    public function focus-settings() {
+        settings.focus();
+    }
+
+    // What the update does or did, above the line so that it can be long.
+    if App.update-text != "": Rectangle {
+        background: Theme.sunk;
+        Rectangle {
+            y: 0;
+            height: 1px;
+            background: Theme.line;
+        }
+        HorizontalLayout {
+            padding-left: Theme.edge-space;
+            padding-right: Theme.edge-space - 8px;
+            padding-top: 6px;
+            padding-bottom: 6px;
+            spacing: 12px;
+            Text {
+                text: App.update-text;
+                color: App.update-failed ? Theme.bad : Theme.text;
+                font-size: Theme.size-status;
+                vertical-alignment: center;
+                line-height-factor: Theme.line-height;
+                min-width: 0px; // a path may be one long word
+                wrap: word-wrap;
+                horizontal-stretch: 1;
+                accessible-role: text;
+                accessible-label: self.text;
+                accessible-live-region: polite;
+            }
+            if !App.updating: VerticalLayout {
+                alignment: center;
+                StatusBtn {
+                    label: "Close";
+                    description: "Close this message";
+                    clicked => { App.close-update(); }
+                }
+            }
+        }
+    }
+    Rectangle {
+        height: 1px;
+        background: Theme.line;
+    }
+    HorizontalLayout {
+        height: 41px;
+        padding-left: Theme.edge-space;
+        padding-right: Theme.edge-space - 8px;
+        spacing: 8px;
+        Fact {
+            text: App.status;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+        if App.ffmpeg-missing: Fact {
+            text: "ffmpeg is missing";
+            color: Theme.bad;
+        }
+        Fact {
+            text: App.ytdlp-missing ? "yt-dlp is missing" : "yt-dlp " + App.ytdlp;
+            color: App.ytdlp-missing ? Theme.bad : Theme.quiet;
+        }
+        VerticalLayout {
+            alignment: center;
+            StatusBtn {
+                label: App.updating ? "Stop" : "Update";
+                description: App.updating ? "Stop the yt-dlp update" : "Update yt-dlp";
+                clicked => {
+                    if (App.updating) {
+                        App.stop-update();
+                    } else {
+                        App.update-ytdlp();
+                    }
+                }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            settings := StatusBtn {
+                label: "Settings";
+                accessible-expandable: true;
+                accessible-expanded: App.settings-open;
+                clicked => { root.settings-clicked(); }
+            }
+        }
+    }
+}

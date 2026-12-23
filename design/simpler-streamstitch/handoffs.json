@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "chosen": "04-queue-of-threads.html",
+  "handoffs": {
+    "04-queue-of-threads.html": {
+      "status": "implemented",
+      "queued": false,
+      "sentAt": "2026-12-22T22:55:43.780Z",
+      "startedAt": "2026-12-22T22:55:44.006Z",
+      "implementedAt": "2026-12-23T00:13:40.421Z",
+      "feature": "odd/tasks/slint-port.md",
+      "note": "Built in Slint, in src/ui. A desktop window, so there is no preview URL: run `cargo run`. A last independent check is running."
+    }
+  }
+}

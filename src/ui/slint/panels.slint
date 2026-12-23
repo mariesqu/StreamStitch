@@ -1,0 +1,130 @@
+// What the window shows in place of the list.
+
+import { Theme } from "theme.slint";
+import { App } from "bridge.slint";
+import { Btn, Scroller, Select, Variant } from "controls.slint";
+
+component Label inherits Text {
+    color: Theme.text;
+    font-size: Theme.size-body;
+    font-weight: Theme.semibold;
+}
+
+component Hint inherits Text {
+    color: Theme.quiet;
+    font-size: Theme.size-body;
+    line-height-factor: Theme.line-height;
+    min-width: 0px; // a path may be one long word
+    wrap: word-wrap;
+}
+
+// Not over the list, so that nothing behind it takes the keyboard.
+export component SettingsPanel inherits Rectangle {
+    callback closed();
+    background: Theme.sunk;
+    forward-focus: keys;
+
+    keys := FocusScope {
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                root.closed();
+                return accept;
+            }
+            reject
+        }
+
+        Scroller {
+            content-height: box.height + 24px;
+            box := Rectangle {
+                width: 560px;
+                height: content.preferred-height;
+                background: Theme.window;
+                border-width: 1px;
+                border-color: Theme.edge;
+                border-radius: 11px;
+                accessible-role: region;
+                accessible-label: "Settings";
+
+                content := VerticalLayout {
+                    padding: 22px;
+                    spacing: 20px;
+                    Text {
+                        text: "Settings";
+                        color: Theme.text;
+                        font-size: Theme.size-title;
+                        font-weight: 650;
+                    }
+                    VerticalLayout {
+                        spacing: 5px;
+                        Label { text: "Save in"; }
+                        HorizontalLayout {
+                            spacing: 10px;
+                            Hint {
+                                text: App.folder;
+                                vertical-alignment: center;
+                                horizontal-stretch: 1;
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                Btn {
+                                    label: "Change";
+                                    description: "Change the folder to save in";
+                                    clicked => { App.change-folder(); }
+                                }
+                            }
+                        }
+                    }
+                    VerticalLayout {
+                        spacing: 5px;
+                        Label { text: "Browser to sign in with"; }
+                        HorizontalLayout {
+                            alignment: start;
+                            Select {
+                                width: 130px;
+                                label: "Browser to sign in with";
+                                options: App.browsers-or-none;
+                                index: App.browser;
+                                chosen(index) => { App.set-browser(index); }
+                            }
+                        }
+                        Hint {
+                            text: "For videos that only you may watch. yt-dlp uses its sign-in for every link.";
+                        }
+                    }
+                    HorizontalLayout {
+                        alignment: end;
+                        Btn {
+                            variant: Variant.primary;
+                            label: "Done";
+                            clicked => { root.closed(); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component Empty inherits VerticalLayout {
+    alignment: center;
+    spacing: 6px;
+    Text {
+        text: "Nothing here yet";
+        color: Theme.text;
+        font-size: Theme.size-title;
+        font-weight: 650;
+        horizontal-alignment: center;
+    }
+    HorizontalLayout {
+        alignment: center;
+        StyledText {
+            width: 470px;
+            text: @markdown("**Save** gets a link in your usual quality. **Choose…** shows what the site offers first. **Join** puts together a video and an audio file, or a whole bilibili folder.");
+            default-color: Theme.quiet;
+            default-font-size: Theme.size-body;
+            horizontal-alignment: center;
+        }
+    }
+}
