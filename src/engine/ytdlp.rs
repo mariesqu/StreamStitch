@@ -34,7 +34,19 @@ pub(super) fn add_usual_format(
         // and call it a success.
         format!("b{limit}")
     };
-    add(args, &["-f", &formats, "--merge-output-format", format]);
+    add(args, &["-f", &formats]);
+    add_container(args, tools, format);
+}
+
+/// `format` is `mp4` or `mkv`.
+pub(super) fn add_container(args: &mut Vec<OsString>, tools: &Tools, format: &str) {
+    // This is for two streams that are joined.
+    add(args, &["--merge-output-format", format]);
+    // A single file can go into an MKV whatever it is. An MP4 does not take
+    // everything, so there `save` says what the file stayed.
+    if format == "mkv" && tools.ffmpeg.is_some() {
+        add(args, &["--remux-video", format]);
+    }
 }
 
 pub(super) fn add_access(args: &mut Vec<OsString>, tools: &Tools, cookie_browser: Option<&str>) {

@@ -51,6 +51,7 @@ pub fn save(
     place.release(&options.url, result.is_ok());
     match result {
         Ok(saved) => {
+            tell_other_format(options, &saved, emit);
             place.clear();
             Ok(saved)
         }
@@ -61,6 +62,22 @@ pub fn save(
             Err(AppError::FfmpegNotFound)
         }
         Err(error) => Err(error),
+    }
+}
+
+/// Says that the file is not in the format that was asked for.
+fn tell_other_format(options: &SaveOptions, saved: &Saved, emit: EmitJob) {
+    let asked = match options.container {
+        Container::Mp4 => "MP4",
+        Container::Mkv => "MKV",
+        Container::Mp3 => return,
+    };
+    let is_audio = matches!(options.pick, Pick::Chosen { video: None, .. });
+    let extension = saved.path.extension().unwrap_or_default();
+    let got = extension.to_string_lossy().to_uppercase();
+    if !is_audio && got != asked {
+        let text = format!("The site has this as {got}, not {asked}. It was kept as it is.");
+        emit(JobEvent::Log(text));
     }
 }
 
@@ -102,11 +119,11 @@ fn attempt(
                 emit(event);
             }
             if let Some(file) = output.single_file.take().filter(|_| number == 1) {
-                let is_mp3 = args.iter().any(|arg| arg == "-x");
-                let file = if is_mp3 {
-                    file.with_extension("mp3")
-                } else {
-                    file
+                let has = |option: &str| args.iter().any(|arg| arg == option);
+                let file = match (has("-x"), has("--remux-video")) {
+                    (true, _) => file.with_extension("mp3"),
+                    (_, true) => file.with_extension("mkv"),
+                    _ => file,
                 };
                 let free = place.claim(&file, &options.url);
                 if free != 1 {
@@ -193,7 +210,7 @@ fn arguments(
             if mp3 {
                 ytdlp::add_mp3(&mut args);
             } else {
-                add(&mut args, &["--merge-output-format", format]);
+                ytdlp::add_container(&mut args, tools, format);
             }
         }
     }

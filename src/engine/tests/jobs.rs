@@ -143,7 +143,14 @@ fn the_usual_pick_asks_for_the_best_up_to_a_height() {
     let limited = "bv*[height<=1080]+ba/b[height<=1080]";
     assert_eq!(
         args(Container::Mkv, Some(1080)),
-        ["-f", limited, "--merge-output-format", "mkv"]
+        [
+            "-f",
+            limited,
+            "--merge-output-format",
+            "mkv",
+            "--remux-video",
+            "mkv"
+        ]
     );
     let mp3 = ["-x", "--audio-format", "mp3"];
     assert_eq!(args(Container::Mp3, None), mp3);
@@ -199,7 +206,14 @@ fn a_chosen_pick_asks_for_these_formats() {
     let args = |container, pick| save_args(&save_options(container, pick), None);
     assert_eq!(
         args(Container::Mkv, chosen(Some("137"), Some("140-1"))),
-        ["-f", "137+140-1", "--merge-output-format", "mkv"]
+        [
+            "-f",
+            "137+140-1",
+            "--merge-output-format",
+            "mkv",
+            "--remux-video",
+            "mkv"
+        ]
     );
     assert_eq!(
         args(Container::Mp4, chosen(Some("18"), None)),
@@ -302,6 +316,22 @@ fn a_percent_sign_in_the_folder_is_kept() {
         args_of(&tool)[1],
         format!("home:{}", options.folder.display())
     );
+}
+
+#[test]
+fn a_file_that_stays_in_another_format_is_told() {
+    let (_tmp, _, events) =
+        save_with(r#"touch DIR/v.webm; echo '[streamstitch:file] "DIR/v.webm"'"#);
+    let last = events.logs().pop().unwrap();
+    assert_eq!(
+        last,
+        "The site has this as WEBM, not MP4. It was kept as it is."
+    );
+    let (_tmp, _, events) = save_with(r#"touch DIR/v.mp4; echo '[streamstitch:file] "DIR/v.mp4"'"#);
+    assert!(!events
+        .logs()
+        .iter()
+        .any(|line| line.contains("The site has")));
 }
 
 #[test]

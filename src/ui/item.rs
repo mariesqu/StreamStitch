@@ -161,7 +161,16 @@ impl Item {
         }
 
         match &self.work {
-            Work::Link(link) => link.look(&mut row, state, self.problem.as_ref(), &self.models),
+            Work::Link(link) => {
+                link.look(&mut row, state, self.problem.as_ref(), &self.models);
+                // Some sites have a single file in a format of their own.
+                let saved = self.saved.as_ref().filter(|saved| saved.files == 1);
+                let real = saved.and_then(|saved| saved.path.extension());
+                if let (Some(real), Some((start, _))) = (real, row.note.rsplit_once(", ")) {
+                    let real = real.to_string_lossy().to_uppercase();
+                    row.note = format!("{start}, {real}").into();
+                }
+            }
             Work::Files(files) => files.look(&mut row, state),
             Work::Folder(folder) => folder.look(&mut row, state, &self.models),
         }
