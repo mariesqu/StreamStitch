@@ -69,6 +69,7 @@ fn read_info(data: &Value, url: &str) -> Result<LinkInfo, AppError> {
                 height: number(&format["height"]).map(|height| height as u32),
                 size,
                 has_audio,
+                extension: text(&format["ext"]),
             });
         } else if has_audio {
             let language = text(&format["language"]);

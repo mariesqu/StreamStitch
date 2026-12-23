@@ -8,6 +8,7 @@ use std::rc::Rc;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel, Weak};
 use streamstitch::core::cache_scanner::{scan, CachePair};
@@ -17,7 +18,7 @@ use streamstitch::core::settings::Settings;
 use streamstitch::core::tools::Tools;
 use streamstitch::core::version::Version;
 use streamstitch::engine::{
-    self, EmitJob, Event, FolderResult, JobEvent, LinkInfo, Saved, Update, UpdateOptions,
+    self, EmitJob, Event, FolderResult, JobEvent, LinkInfo, Place, Saved, Update, UpdateOptions,
 };
 
 use super::item::{Files, Folder, Item, Link, Work};
@@ -26,6 +27,7 @@ use super::words::{self, Usual, BROWSERS, USUALS};
 use super::{App, MainWindow, Row};
 
 const NO_BROWSER: &str = "None";
+const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 
 /// What the window works with. A test gives its own.
 pub struct Setup {
@@ -93,6 +95,10 @@ pub struct Controller {
     check: RefCell<Option<Job>>,
     update: RefCell<Option<Job>>,
     closing: Cell<bool>,
+    /// When the button of a closed row last removed it.
+    removed_at: Cell<Option<Instant>>,
+    /// What the places of all links have in common.
+    place: Place,
     inbox: Receiver<Message>,
     outbox: Outbox,
 }
@@ -121,6 +127,8 @@ impl Controller {
             check: RefCell::default(),
             update: RefCell::default(),
             closing: Cell::new(false),
+            removed_at: Cell::default(),
+            place: Place::default(),
             inbox,
             outbox: Outbox {
                 sender,
@@ -198,9 +206,10 @@ impl Controller {
         app.on_choose_audio(on_part(|c, id, index| {
             c.change_link(id, |link| link.choose_audio(index));
         }));
+        // 0 is no browser.
         app.on_set_row_browser(on_part(|c, id, index| {
-            if index < BROWSERS.len() {
-                c.change_link(id, |link| link.asked_browser = index);
+            if index <= BROWSERS.len() {
+                c.change_link(id, |link| link.asked_browser = index.checked_sub(1));
             }
         }));
         app.on_show_pair(on_part(Self::show_pair));
@@ -218,6 +227,11 @@ impl Controller {
         for job in jobs {
             let _ = job.thread.join();
         }
+        for (_, item) in self.queue.borrow().items() {
+            if let Work::Link(link) = &item.work {
+                link.place.clear();
+            }
+        }
     }
 
     // ── What the buttons do ─────────────────────────────────────────────────
@@ -229,11 +243,12 @@ impl Controller {
         let app = window.global::<App>();
         let text = app.get_links();
         let settings = self.settings.borrow().clone();
-        let items: Vec<_> = text
-            .split_whitespace()
+        let items: Vec<_> = words::links(&text)
+            .into_iter()
             .map(|url| {
                 let folder = settings.folder.clone();
-                let link = Link::new(url, folder, usual(&settings), browser(&settings), choose);
+                let (usual, browser) = (usual(&settings), browser(&settings));
+                let link = Link::new(url, folder, usual, browser, choose, self.place.beside());
                 let item = Item::new(Work::Link(Box::new(link)), choose);
                 (Some(url.into()), item)
             })
@@ -284,7 +299,14 @@ impl Controller {
         match self.with_row(id, |row| (row.state, row.link.is_some())) {
             Some((State::Done, _)) => self.show_result(id),
             Some((State::Running, _) | (State::LookingUp, true)) => self.stop(id),
-            Some(_) => self.remove(id),
+            Some(_) => {
+                // The second half of a double click is on the row below, which
+                // has just moved up.
+                let last = self.removed_at.replace(Some(Instant::now()));
+                if last.is_none_or(|at| at.elapsed() > DOUBLE_CLICK) {
+                    self.remove(id);
+                }
+            }
             None => {}
         }
     }
@@ -296,12 +318,9 @@ impl Controller {
             if !again && row.state != State::ToChoose {
                 return;
             }
-            let sign_in = row.item.problem.as_ref().is_some_and(|p| p.sign_in);
             let looks_up = match &mut row.item.work {
                 Work::Link(link) => {
-                    if sign_in {
-                        link.browser = Some(link.asked_browser);
-                    }
+                    link.browser = link.asked_browser;
                     link.choose && link.info.is_none()
                 }
                 Work::Files(files) if files.ready().is_err() => return,
@@ -648,9 +667,9 @@ impl Controller {
         self.changed.borrow_mut().insert(id);
         self.with_row(id, |row| match &row.item.work {
             Work::Link(link) => {
-                let options = link.options();
+                let (options, place) = (link.options(), link.place.clone());
                 self.run(id, move |tools, cancel, emit| {
-                    Outcome::Saved(engine::save(tools, &options, cancel, emit))
+                    Outcome::Saved(engine::save(tools, &options, &place, cancel, emit))
                 });
             }
             Work::Files(files) => {
@@ -683,7 +702,13 @@ impl Controller {
             let result = take_in(&mut row.item, outcome);
             match result {
                 // The answer to a lookup came just before the stop.
-                Ok(State::ToChoose) if stopped => State::Stopped,
+                Ok(State::ToChoose) if stopped => {
+                    if let Work::Link(link) = &mut row.item.work {
+                        // Else a new try would save what nobody chose.
+                        link.info = None;
+                    }
+                    State::Stopped
+                }
                 Ok(state) => state,
                 Err(AppError::Cancelled) => State::Stopped,
                 Err(_) if stopped => State::Stopped,

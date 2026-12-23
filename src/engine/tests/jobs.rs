@@ -37,10 +37,20 @@ impl Jobs {
     }
 }
 
+/// In a place of its own.
+fn save(
+    tools: &Tools,
+    options: &SaveOptions,
+    cancel: &CancelToken,
+    emit: EmitJob,
+) -> Result<Saved, AppError> {
+    crate::engine::save(tools, options, &Place::default(), cancel, emit)
+}
+
 fn save_options(container: Container, pick: Pick) -> SaveOptions {
     SaveOptions {
         url: URL.into(),
-        folder: "/tmp/out".into(),
+        folder: std::env::temp_dir(),
         container,
         pick,
         cookie_browser: None,
@@ -81,7 +91,7 @@ fn save_args(options: &SaveOptions, ffmpeg: Option<PathBuf>) -> Vec<String> {
     let tool = script(tmp.path(), "yt-dlp", RECORD_ARGS);
     let tools = Tools {
         ytdlp: Some(tool.clone()),
-        ffmpeg,
+        ffmpeg: ffmpeg.or(Some("ffmpeg".into())),
     };
     // The script saves nothing, which is an error.
     save(&tools, options, &CancelToken::default(), &|_| ()).unwrap_err();
@@ -89,10 +99,13 @@ fn save_args(options: &SaveOptions, ffmpeg: Option<PathBuf>) -> Vec<String> {
     let args = args_of(&tool);
     // Else 360p after 720p finds the file of 720p, and keeps it.
     let name = match options.pick {
-        Pick::Usual { .. } => "/tmp/out/%(title)s.%(ext)s",
-        Pick::Chosen { .. } => "/tmp/out/%(title)s%(height& {}p|)s%(language& {}|)s.%(ext)s",
+        Pick::Usual { .. } => "%(title)s.%(ext)s",
+        Pick::Chosen { .. } => "%(title)s%(height& {}p|)s%(language& {}|)s.%(ext)s",
     };
-    assert_eq!(args[..2], ["-o", name]);
+    let home = format!("home:{}", options.folder.display());
+    assert_eq!(args[..3], ["-P", &home, "-P"]);
+    assert!(args[3].starts_with("temp:.streamstitch-"));
+    assert_eq!(args[4..6], ["-o", name]);
     let tail = [
         "--no-simulate",
         "--no-quiet",
@@ -101,7 +114,7 @@ fn save_args(options: &SaveOptions, ffmpeg: Option<PathBuf>) -> Vec<String> {
         "--progress-template",
         "postprocess:[streamstitch:step] %(progress.{postprocessor,status})j",
         "--print",
-        "before_dl:[streamstitch:title] %(.{title,height,language})j",
+        "before_dl:[streamstitch:title] %(.{title,height,language,filename,playlist_count})j",
         "--print",
         "after_move:[streamstitch:file] %(filepath)j",
         "--no-playlist",
@@ -115,7 +128,7 @@ fn save_args(options: &SaveOptions, ffmpeg: Option<PathBuf>) -> Vec<String> {
     ];
     let middle = args.len() - tail.len();
     assert_eq!(args[middle..], tail);
-    args[2..middle].to_vec()
+    args[6..middle].to_vec()
 }
 
 // ---- save ----
@@ -217,20 +230,102 @@ fn nothing_chosen_is_an_error() {
     assert!(!beside(&tool, "args").exists());
 }
 
+/// Saves "Same" as its arguments say, once there is a file `go`. Two at once
+/// with the same unfinished file leave a mark.
+const SAME: &str = r#"dir=$(dirname "$0"); for url; do :; done
+home=${2#home:}; name=$(echo "$6" | sed 's/%(title)s/Same/; s/%(ext)s/mp4/')
+part="$home/${4#temp:}/$name.part"
+echo "[streamstitch:title] {\"title\": \"Same\", \"filename\": \"$home/$name\"}"
+[ -e "$part" ] && touch "$dir/clash"
+echo "$url" > "$part"; echo "$url $name" >> "$dir/started"
+while [ ! -e "$dir/go" ]; do sleep 0.02; done
+mv "$part" "$home/$name"
+echo "[streamstitch:file] \"$home/$name\"""#;
+
 #[test]
-fn a_percent_sign_in_the_folder_is_kept() {
-    let tmp = tempfile::tempdir().unwrap();
-    let tool = script(tmp.path(), "yt-dlp", RECORD_ARGS);
-    let mut options = save_options(Container::Mp4, usual(None));
-    options.folder = "/tmp/100%(title)s".into();
-    save(
-        &ytdlp(tool.clone()),
-        &options,
-        &CancelToken::default(),
-        &|_| (),
-    )
-    .unwrap_err();
-    assert_eq!(args_of(&tool)[1], "/tmp/100%%(title)s/%(title)s.%(ext)s");
+fn two_videos_with_one_title_are_two_files() {
+    let (tmp, tool) = setup("yt-dlp", SAME);
+    let out = tmp.path().join("out");
+    let first = Place::default();
+    let save = |url: &str, place: &Place| {
+        let mut options = save_options(Container::Mp4, usual(None));
+        (options.url, options.folder) = (url.into(), out.clone());
+        let cancel = CancelToken::default();
+        crate::engine::save(&ytdlp(tool.clone()), &options, place, &cancel, &|_| ())
+    };
+    let wait_for = |line: &str| {
+        let start = Instant::now();
+        let file = tmp.path().join("started");
+        while !fs::read_to_string(&file).unwrap_or_default().contains(line) {
+            assert!(start.elapsed() < Duration::from_secs(10), "no {line}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    std::thread::scope(|scope| {
+        let a = scope.spawn(|| save("one", &first));
+        wait_for("one Same.mp4");
+        let b = scope.spawn(|| save("two", &first.beside()));
+        // It was started again with another name.
+        wait_for("two Same (2).mp4");
+        fs::write(tmp.path().join("go"), "").unwrap();
+        assert_eq!(a.join().unwrap().unwrap().path, out.join("Same.mp4"));
+        assert_eq!(b.join().unwrap().unwrap().path, out.join("Same (2).mp4"));
+    });
+    // Also when the first ones are done.
+    assert_eq!(
+        save("three", &first.beside()).unwrap().path,
+        out.join("Same (3).mp4")
+    );
+    for (name, url) in [("Same", "one"), ("Same (2)", "two"), ("Same (3)", "three")] {
+        let text = fs::read_to_string(out.join(format!("{name}.mp4"))).unwrap();
+        assert_eq!(text.trim(), url);
+    }
+    assert!(!tmp.path().join("clash").exists());
+    // Nothing unfinished is left.
+    assert_eq!(fs::read_dir(&out).unwrap().count(), 3);
+}
+
+#[test]
+fn a_file_that_was_not_made_is_an_error() {
+    let (_tmp, result, _) = save_with(r#"echo '[streamstitch:file] "/nowhere/v.mp4"'"#);
+    assert_eq!(
+        result.unwrap_err().to_string(),
+        "yt-dlp did not save any file."
+    );
+}
+
+#[test]
+fn without_ffmpeg_only_a_single_file_is_asked_for() {
+    let (_tmp, tool) = setup("yt-dlp", RECORD_ARGS);
+    let tools = Tools {
+        ytdlp: Some(tool.clone()),
+        ffmpeg: None,
+    };
+    let cancel = CancelToken::default();
+    let try_to = |container, pick| save(&tools, &save_options(container, pick), &cancel, &|_| ());
+    for (container, pick) in [
+        (Container::Mp3, usual(None)),
+        (Container::Mp4, chosen(Some("1"), Some("2"))),
+        (Container::Mp4, chosen(None, Some("2"))),
+    ] {
+        let err = try_to(container, pick).unwrap_err();
+        assert!(matches!(err, AppError::FfmpegNotFound));
+    }
+    assert!(!beside(&tool, "args").exists());
+    let _ = try_to(Container::Mp4, usual(Some(720)));
+    assert!(args_of(&tool).contains(&"b[height<=720]".into()));
+
+    let (_tmp, tool) = setup(
+        "yt-dlp",
+        "echo 'ERROR: [x] v: Requested format is not available. Use' >&2; exit 1",
+    );
+    let tools = Tools {
+        ytdlp: Some(tool),
+        ffmpeg: None,
+    };
+    let options = save_options(Container::Mp4, usual(None));
+    let err = save(&tools, &options, &cancel, &|_| ()).unwrap_err();
+    assert!(matches!(err, AppError::FfmpegNotFound));
 }
 
 /// What yt-dlp prints for a video and an audio stream.
@@ -462,6 +557,7 @@ fn video(id: &str, height: Option<u32>, size: Option<u64>, has_audio: bool) -> V
         height,
         size,
         has_audio,
+        extension: None,
     }
 }
 
@@ -710,6 +806,27 @@ fn a_join_that_does_not_finish_keeps_the_file_that_was_there() {
         assert_eq!(fs::read_to_string(&out).unwrap(), "from before");
         assert_eq!(fs::read_dir(out.parent().unwrap()).unwrap().count(), 1);
     }
+}
+
+#[test]
+fn a_failed_join_gives_the_line_that_says_why() {
+    let tmp = tempfile::tempdir().unwrap();
+    let body = r#"cat >&2 <<'END'
+ffmpeg version 9.1
+Stream mapping:
+[mp4 @ 0x7f8] Could not find tag for codec vorbis in stream #1, codec not currently supported in container
+[out#0/mp4 @ 0x7f9] Could not write header (incorrect codec parameters ?): Invalid argument
+Conversion failed!
+END
+exit 1"#;
+    let tool = ffmpeg(script(tmp.path(), "ffmpeg", body));
+    let (v, a, out) = join_inputs(tmp.path(), GOOD, GOOD);
+    let err = join(&tool, &v, &a, &out, &CancelToken::default(), &|_| ()).unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "FFmpeg could not join them: Could not find tag for codec vorbis in stream #1, \
+         codec not currently supported in container"
+    );
 }
 
 // ---- join_folder ----

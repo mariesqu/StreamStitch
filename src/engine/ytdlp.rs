@@ -16,13 +16,23 @@ pub(super) fn add_mp3(args: &mut Vec<OsString>) {
 }
 
 /// `format` is `mp4`, `mkv` or `mp3`.
-pub(super) fn add_usual_format(args: &mut Vec<OsString>, format: &str, max_height: Option<&str>) {
+pub(super) fn add_usual_format(
+    args: &mut Vec<OsString>,
+    tools: &Tools,
+    format: &str,
+    max_height: Option<u32>,
+) {
     if format == "mp3" {
         return add_mp3(args);
     }
-    let formats = match max_height {
-        None => "bv*+ba/b".to_string(),
-        Some(height) => format!("bv*[height<={height}]+ba/b[height<={height}]"),
+    let limit = max_height.map(|height| format!("[height<={height}]"));
+    let limit = limit.unwrap_or_default();
+    let formats = if tools.ffmpeg.is_some() {
+        format!("bv*{limit}+ba/b{limit}")
+    } else {
+        // One file that has the two. yt-dlp would download two, join nothing
+        // and call it a success.
+        format!("b{limit}")
     };
     add(args, &["-f", &formats, "--merge-output-format", format]);
 }

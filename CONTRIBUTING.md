@@ -14,7 +14,7 @@ Before opening an issue, please:
    - Your OS and version (e.g. Windows 11, macOS Ventura, Ubuntu 22.04)
    - What you were trying to do
    - What happened vs. what you expected
-   - Any error messages shown in the log panel
+   - Any error messages shown in the log (open the row, then "Show log")
 
 ---
 

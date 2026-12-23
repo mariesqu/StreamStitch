@@ -132,15 +132,15 @@ fn join_files(
         &new_output,
     );
 
-    let mut last_error = None;
+    let mut reason = Reason::default();
     let code = process::run(ffmpeg, &args, cancel, &mut |source, line| {
-        if source == Source::Stderr && !line.trim().is_empty() {
-            last_error = Some(line.trim().to_string());
+        if source == Source::Stderr {
+            reason.read(&line);
         }
         emit(JobEvent::Log(line));
     })?;
     if code != 0 {
-        let reason = last_error.unwrap_or_else(|| format!("exit code {code}"));
+        let reason = reason.text().unwrap_or(format!("exit code {code}"));
         let text = format!("FFmpeg could not join them: {reason}");
         return Err(AppError::Other(text));
     }
@@ -152,6 +152,44 @@ fn join_files(
         already_there: false,
         repaired: new_video.is_some() || new_audio.is_some(),
     })
+}
+
+/// Why ffmpeg failed. Its last lines only say that it did.
+#[derive(Default)]
+struct Reason {
+    first_problem: Option<String>,
+    last_line: Option<String>,
+}
+
+impl Reason {
+    fn read(&mut self, line: &str) {
+        // Without the part of ffmpeg that speaks: `[mp4 @ 0x7f…] `.
+        let line = match line.trim().split_once("] ") {
+            Some((part, text)) if part.starts_with('[') => text.trim(),
+            _ => line.trim(),
+        };
+        if line.is_empty() {
+            return;
+        }
+        const SIGNS: [&str; 7] = [
+            "error",
+            "could not",
+            "invalid",
+            "no such",
+            "not currently supported",
+            "matches no streams",
+            "no space",
+        ];
+        let lower = line.to_lowercase();
+        if self.first_problem.is_none() && SIGNS.iter().any(|sign| lower.contains(sign)) {
+            self.first_problem = Some(line.into());
+        }
+        self.last_line = Some(line.into());
+    }
+
+    fn text(self) -> Option<String> {
+        self.first_problem.or(self.last_line)
+    }
 }
 
 fn repaired_copy(file: &Path, emit: EmitJob) -> Result<Option<NamedTempFile>, AppError> {
@@ -169,6 +207,8 @@ fn repaired_copy(file: &Path, emit: EmitJob) -> Result<Option<NamedTempFile>, Ap
 /// Copies both streams into `output`.
 fn ffmpeg_arguments(video: &Path, audio: &Path, output: &Path) -> Vec<OsString> {
     let mut args = vec!["-i".into(), video.into(), "-i".into(), audio.into()];
+    // Else ffmpeg may prefer the sound of the video, if it has one.
+    args.extend(["-map", "0:v:0", "-map", "1:a:0"].map(Into::into));
     args.extend(["-c:v", "copy", "-c:a", "copy", "-shortest", "-y"].map(Into::into));
     args.push(output.into());
     args

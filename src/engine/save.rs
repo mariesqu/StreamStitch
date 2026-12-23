@@ -7,7 +7,7 @@ use crate::core::error::AppError;
 use crate::core::process::{self, CancelToken, Source};
 use crate::core::tools::Tools;
 use crate::engine::ytdlp::{self, add, number, text, Errors};
-use crate::engine::{Container, EmitJob, JobEvent, Pick, SaveOptions, Saved, StreamKind};
+use crate::engine::{Container, EmitJob, JobEvent, Pick, Place, SaveOptions, Saved, StreamKind};
 
 /// Starts each line that yt-dlp prints for the app. JSON follows.
 const FOR_APP: &str = "[streamstitch:";
@@ -18,37 +18,117 @@ const STREAM: &str = concat!(
     r#""info":%(info.{vcodec,acodec})j}"#
 );
 const STEP: &str = "postprocess:[streamstitch:step] %(progress.{postprocessor,status})j";
-const TITLE: &str = "before_dl:[streamstitch:title] %(.{title,height,language})j";
+const TITLE: &str =
+    "before_dl:[streamstitch:title] %(.{title,height,language,filename,playlist_count})j";
 const FILE: &str = "after_move:[streamstitch:file] %(filepath)j";
 
 /// Saves what is at a link, with yt-dlp.
 pub fn save(
     tools: &Tools,
     options: &SaveOptions,
+    place: &Place,
     cancel: &CancelToken,
     emit: EmitJob,
 ) -> Result<Saved, AppError> {
     let ytdlp = tools.ytdlp.as_deref().ok_or(AppError::YtDlpNotFound)?;
-    let args = arguments(tools, options)?;
+    if tools.ffmpeg.is_none() && needs_ffmpeg(options) {
+        return Err(AppError::FfmpegNotFound);
+    }
+    std::fs::create_dir_all(&options.folder)?;
+    let unfinished = place.unfinished_in(&options.folder)?;
 
     emit(JobEvent::Log(format!("Downloading from: {}", options.url)));
 
+    let mut number = 1;
+    let result = loop {
+        let args = arguments(tools, options, &unfinished, number)?;
+        match attempt(ytdlp, &args, options, place, number, cancel, emit) {
+            Ok(Attempt::Taken(free)) => number = free,
+            Ok(Attempt::Saved(saved)) => break Ok(saved),
+            Err(error) => break Err(error),
+        }
+    };
+    place.release(&options.url, result.is_ok());
+    match result {
+        Ok(saved) => {
+            place.clear();
+            Ok(saved)
+        }
+        // There is no such single file, and nothing to join two with.
+        Err(AppError::Other(text))
+            if tools.ffmpeg.is_none() && text.contains("Requested format is not available") =>
+        {
+            Err(AppError::FfmpegNotFound)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+fn needs_ffmpeg(options: &SaveOptions) -> bool {
+    let joins = matches!(
+        options.pick,
+        Pick::Chosen { video: None, .. } | Pick::Chosen { audio: Some(_), .. }
+    );
+    joins || options.container == Container::Mp3
+}
+
+enum Attempt {
+    Saved(Saved),
+    /// The name belongs to another link. This number is free.
+    Taken(u32),
+}
+
+fn attempt(
+    ytdlp: &Path,
+    args: &[OsString],
+    options: &SaveOptions,
+    place: &Place,
+    number: u32,
+    cancel: &CancelToken,
+    emit: EmitJob,
+) -> Result<Attempt, AppError> {
     let mut output = Output::default();
     let mut errors = Errors::default();
-    let code = process::run(ytdlp, &args, cancel, &mut |source, line| {
+    let mut taken = None;
+    let this_attempt = cancel.part();
+    let result = process::run(ytdlp, args, &this_attempt, &mut |source, line| {
+        if taken.is_some() {
+            return;
+        }
         if source == Source::Stderr {
             errors.read(&line);
         } else if line.starts_with(FOR_APP) {
             if let Some(event) = output.read_for_app(&line) {
                 emit(event);
             }
+            if let Some(file) = output.single_file.take().filter(|_| number == 1) {
+                let is_mp3 = args.iter().any(|arg| arg == "-x");
+                let file = if is_mp3 {
+                    file.with_extension("mp3")
+                } else {
+                    file
+                };
+                let free = place.claim(&file, &options.url);
+                if free != 1 {
+                    taken = Some(free);
+                    this_attempt.cancel();
+                }
+            }
             return;
         } else {
             output.read_message(&line);
         }
         emit(JobEvent::Log(line));
-    })?;
-    errors.into_result(code).map_err(|error| match error {
+    });
+    if cancel.is_cancelled() {
+        return Err(AppError::Cancelled);
+    }
+    if let Some(free) = taken {
+        let text = format!("Another video has this name. This one gets the number {free}.");
+        emit(JobEvent::Log(text));
+        return Ok(Attempt::Taken(free));
+    }
+    errors.into_result(result?).map_err(|error| match error {
         // One video of a playlist failed.
         AppError::Other(text) if !output.files.is_empty() => {
             let others = match output.files.len() {
@@ -59,22 +139,34 @@ pub fn save(
         }
         error => error,
     })?;
-    output.saved()
+    output.saved().map(Attempt::Saved)
 }
 
-fn arguments(tools: &Tools, options: &SaveOptions) -> Result<Vec<OsString>, AppError> {
-    let mut folder = options.folder.to_string_lossy().replace('%', "%%");
+fn arguments(
+    tools: &Tools,
+    options: &SaveOptions,
+    unfinished: &str,
+    number: u32,
+) -> Result<Vec<OsString>, AppError> {
+    let mut folder = options.folder.to_string_lossy().into_owned();
     if cfg!(windows) {
-        folder = folder.replace('\\', "/");
+        // yt-dlp replaces `%NAME%` and `$NAME` there.
+        folder = folder.replace('%', "%%").replace('$', "$$");
     }
     let mut args = Vec::new();
+    add(&mut args, &["-P", &format!("home:{folder}")]);
+    add(&mut args, &["-P", &format!("temp:{unfinished}")]);
     // yt-dlp keeps a file that has the same name, whatever its quality. So a
     // version that was chosen gets a name of its own.
     let version = match options.pick {
         Pick::Usual { .. } => "",
         Pick::Chosen { .. } => "%(height& {}p|)s%(language& {}|)s",
     };
-    let name = format!("{folder}/%(title)s{version}.%(ext)s");
+    let number = match number {
+        1 => String::new(),
+        number => format!(" ({number})"),
+    };
+    let name = format!("%(title)s{version}{number}.%(ext)s");
     add(&mut args, &["-o", &name]);
 
     let format = match options.container {
@@ -84,8 +176,7 @@ fn arguments(tools: &Tools, options: &SaveOptions) -> Result<Vec<OsString>, AppE
     };
     match &options.pick {
         Pick::Usual { max_height } => {
-            let height = max_height.map(|height| height.to_string());
-            ytdlp::add_usual_format(&mut args, format, height.as_deref());
+            ytdlp::add_usual_format(&mut args, tools, format, *max_height);
         }
         Pick::Chosen { video, audio } => {
             let mp3 = format == "mp3" || video.is_none();
@@ -126,6 +217,8 @@ struct Output {
     files: Vec<PathBuf>,
     /// Something was downloaded for the current title.
     streamed: bool,
+    /// Where it will be, unless the link is a playlist.
+    single_file: Option<PathBuf>,
 }
 
 impl Output {
@@ -142,6 +235,9 @@ impl Output {
         match kind {
             "title" => {
                 self.streamed = false;
+                if data["playlist_count"].is_null() {
+                    self.single_file = text(&data["filename"]).map(PathBuf::from);
+                }
                 Some(JobEvent::Title {
                     title: text(&data["title"])?,
                     height: number(&data["height"]).map(|height| height as u32),
@@ -174,7 +270,9 @@ impl Output {
     }
 
     fn saved(self) -> Result<Saved, AppError> {
-        let Some(path) = self.files.last().cloned() else {
+        // yt-dlp can name a file that it could not make.
+        let is_there = self.files.iter().all(|file| file.exists());
+        let Some(path) = self.files.last().filter(|_| is_there).cloned() else {
             let text = "yt-dlp did not save any file.";
             return Err(AppError::Other(text.to_string()));
         };

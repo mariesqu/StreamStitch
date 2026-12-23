@@ -72,7 +72,7 @@ fn args_of(script: &Path) -> Vec<String> {
 fn ytdlp(path: PathBuf) -> Tools {
     Tools {
         ytdlp: Some(path),
-        ffmpeg: None,
+        ffmpeg: Some("ffmpeg".into()), // found in PATH
     }
 }
 

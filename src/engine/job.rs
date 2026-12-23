@@ -107,6 +107,8 @@ pub struct VideoChoice {
     pub height: Option<u32>,
     pub size: Option<u64>,
     pub has_audio: bool,
+    /// What it stays when nothing is joined to it.
+    pub extension: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

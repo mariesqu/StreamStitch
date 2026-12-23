@@ -241,7 +241,7 @@ export component RowView inherits Rectangle {
                     in-list: true;
                     width: 104px;
                     label: "Browser to sign in with";
-                    options: App.browsers;
+                    options: App.browsers-or-none;
                     index: root.item.browser;
                     chosen(index) => { App.set-row-browser(root.item.id, index); }
                 }

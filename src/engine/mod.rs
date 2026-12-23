@@ -3,6 +3,7 @@
 mod job;
 mod join;
 mod look_up;
+mod place;
 mod save;
 #[cfg(all(test, unix))]
 mod tests;
@@ -15,6 +16,7 @@ pub use job::{
 };
 pub use join::{join, join_folder, needs_repair};
 pub use look_up::look_up;
+pub use place::Place;
 pub use save::save;
 pub use update::{update_ytdlp, Update, UpdateOptions, YTDLP_RELEASES};
 

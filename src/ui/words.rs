@@ -165,6 +165,20 @@ pub fn name(path: &Path) -> String {
     name.to_string_lossy().into_owned()
 }
 
+/// The links in what was typed or pasted. Text that has none is one thing,
+/// such as `ytsearch1:how to fold a map`.
+pub fn links(text: &str) -> Vec<&str> {
+    let is_link = |word: &str| word.contains("://") || word.contains('.');
+    if text.split_whitespace().any(is_link) {
+        text.split_whitespace().collect()
+    } else {
+        Some(text.trim())
+            .filter(|text| !text.is_empty())
+            .into_iter()
+            .collect()
+    }
+}
+
 /// What went wrong, for a person.
 pub fn problem(error: &AppError) -> String {
     match error {
@@ -176,6 +190,10 @@ pub fn problem(error: &AppError) -> String {
         AppError::ProcessFailed(_, reason) => format!("{reason}. The log may say why."),
         AppError::FileNotFound(path) => format!("This is not there any more: {path}"),
         AppError::Io(e) => format!("The system said: {e}"),
+        AppError::Other(text) if text.contains("cookies database") => {
+            "The sign-in of that browser could not be read. Choose the browser you use, or None."
+                .into()
+        }
         AppError::Cancelled | AppError::SignInNeeded | AppError::Other(_) => error.to_string(),
     }
 }
@@ -183,6 +201,13 @@ pub fn problem(error: &AppError) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn links_are_told_from_a_search() {
+        assert_eq!(links(" https://a/1\tb.com/2 "), ["https://a/1", "b.com/2"]);
+        assert_eq!(links(" ytsearch1:how to fold "), ["ytsearch1:how to fold"]);
+        assert!(links("  ").is_empty());
+    }
 
     #[test]
     fn sizes_are_short() {

@@ -82,7 +82,7 @@ The window is a list. Everything you save or join is a row in it, with its video
 3. Click **Save**. Or click **Choose…** to see first which qualities and languages the site offers, and their size.
 4. When it is done, click **Show file**.
 
-Videos go to your Downloads folder. **Settings** at the bottom changes that.
+Videos go to your Downloads folder. If two videos have the same title, the second one is numbered. If a file with that name was there from before, the row says so and nothing is downloaded. **Settings** at the bottom changes that.
 
 **For VIP / premium content:** Open **Settings** and pick the browser you're logged in with. If a video needs it, its row also offers this by itself.
 
@@ -124,7 +124,7 @@ The new yt-dlp is a copy of its own, and the installed app is not changed:
 - **macOS:** `~/Library/Application Support/StreamStitch/updates/yt-dlp`
 - **Linux:** `~/.local/share/StreamStitch/updates/yt-dlp`
 
-StreamStitch uses this copy or the one it came with, whichever is newer. Uninstalling StreamStitch leaves the copy: delete that folder to remove it.
+StreamStitch uses this copy or the one it came with, whichever is newer. Uninstalling StreamStitch leaves the copy, and your settings in `StreamStitch/settings.json` in the configuration folder of your system: delete them to remove them.
 
 ---
 
@@ -142,7 +142,7 @@ Full list: [yt-dlp supported sites](https://github.com/yt-dlp/yt-dlp/blob/master
 
 ## Troubleshooting
 
-### "yt-dlp not found" or "FFmpeg not found"
+### "yt-dlp is missing" or "ffmpeg is missing"
 
 Both tools are bundled inside the installer and should work automatically. If you see this error, try reinstalling StreamStitch. For yt-dlp, **Update** at the bottom of the window also installs it. Make sure you downloaded the correct version for your operating system.
 

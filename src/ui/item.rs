@@ -7,7 +7,9 @@ use std::rc::Rc;
 use slint::{Model, ModelRc, SharedString, VecModel};
 use streamstitch::core::cache_scanner::CachePair;
 use streamstitch::core::error::AppError;
-use streamstitch::engine::{Container, JobEvent, LinkInfo, Pick, SaveOptions, Saved, StreamKind};
+use streamstitch::engine::{
+    Container, JobEvent, LinkInfo, Pick, Place, SaveOptions, Saved, StreamKind,
+};
 
 use super::queue::{State, Target};
 use super::words::{self, Usual};
@@ -35,6 +37,8 @@ pub enum Work {
 pub struct Problem {
     pub text: String,
     pub sign_in: bool,
+    /// The system refused, most likely to write in the folder.
+    folder: bool,
 }
 
 /// Kept from one look to the next, so that the controls on them stay.
@@ -89,7 +93,12 @@ impl Item {
         self.problem = Some(Problem {
             text: words::problem(error),
             sign_in: matches!(error, AppError::SignInNeeded),
+            folder: matches!(error, AppError::Io(_)),
         });
+        if let (Work::Link(link), AppError::SignInNeeded) = (&mut self.work, error) {
+            link.asks_browser = true;
+            link.asked_browser = link.asked_browser.or(Some(0));
+        }
     }
 
     pub fn read(&mut self, event: JobEvent) {
@@ -204,7 +213,10 @@ fn side_of(saved: &Saved) -> String {
 fn told(saved: &Saved) -> String {
     let path = saved.path.display();
     let size = words::size(saved.size);
-    if saved.files > 1 {
+    if saved.already_there && saved.files == 1 {
+        // By its name: it can be another video.
+        format!("Nothing was downloaded: this file was there before. {path}, {size}")
+    } else if saved.files > 1 {
         format!("{} files, {size}. The last one is {path}", saved.files)
     } else {
         format!("{path}, {size}")
@@ -221,8 +233,12 @@ pub struct Link {
     pub choose: bool,
     /// Index in `words::BROWSERS` of the one to sign in with.
     pub browser: Option<usize>,
-    /// The one shown when the site asks for a sign-in.
-    pub asked_browser: usize,
+    /// A row that failed asks for the browser: one was used, or is needed.
+    asks_browser: bool,
+    /// The one it shows. `None` is no browser.
+    pub asked_browser: Option<usize>,
+    /// Keeps its files apart from those of the other rows.
+    pub place: Place,
     /// What the site offers, once it was looked up.
     pub info: Option<LinkInfo>,
     title: Option<String>,
@@ -258,6 +274,7 @@ impl Link {
         usual: &'static Usual,
         browser: Option<usize>,
         choose: bool,
+        place: Place,
     ) -> Self {
         Self {
             url: url.into(),
@@ -265,7 +282,9 @@ impl Link {
             usual,
             choose,
             browser,
-            asked_browser: browser.unwrap_or(0),
+            asks_browser: browser.is_some(),
+            asked_browser: browser,
+            place,
             info: None,
             title: None,
             video: None,
@@ -431,14 +450,22 @@ impl Link {
             State::Waiting | State::Running => self.look_threads(row, state == State::Running),
             State::Failed => {
                 row.can_update = true;
+                let folder = problem.is_some_and(|problem| problem.folder);
+                // The browser may be what is wrong, such as one that is not
+                // installed.
+                if !folder && self.asks_browser {
+                    row.browser = self.asked_browser.map_or(0, |index| index as i32 + 1);
+                } else {
+                    row.place = place(&self.folder);
+                }
                 if let Some(problem) = problem.filter(|problem| problem.sign_in) {
                     row.note = problem.text.as_str().into();
                     row.message =
                         "Use the sign-in from a browser where you can already watch it.".into();
-                    row.browser = self.asked_browser as i32;
                 }
             }
-            State::Stopped | State::Done => {}
+            State::Stopped => row.place = place(&self.folder),
+            State::Done => {}
         }
     }
 
@@ -504,7 +531,7 @@ impl Link {
         };
         row.primary = if is_mp3 { "Save audio" } else { "Save video" }.into();
         row.primary_on = true;
-        row.place = format!("in {}", words::name(&self.folder)).into();
+        row.place = place(&self.folder);
     }
 
     /// As the engine names it, so that two qualities are two files.
@@ -517,8 +544,11 @@ impl Link {
         if let Some(language) = audio.and_then(|i| info.audios[i].language.as_deref()) {
             name += &format!(" {language}");
         }
-        let extension = words::container_name(self.container()).to_lowercase();
-        format!("{name}.{extension}")
+        // A single file stays what it is.
+        let alone = self.video.filter(|_| audio.is_none());
+        let extension = alone.and_then(|i| info.videos[i].extension.clone());
+        let container = || words::container_name(self.container()).to_lowercase();
+        format!("{name}.{}", extension.unwrap_or_else(container))
     }
 
     fn look_threads(&self, row: &mut Row, running: bool) {
@@ -570,6 +600,10 @@ impl Link {
             },
         };
     }
+}
+
+fn place(folder: &Path) -> SharedString {
+    format!("in {}", words::name(folder)).into()
 }
 
 fn thread(stream: Option<Stream>) -> Thread {
@@ -943,6 +977,7 @@ mod tests {
             height: Some(height),
             size: mb.map(|mb| mb << 20),
             has_audio,
+            extension: None,
         }
     }
 
@@ -965,7 +1000,14 @@ mod tests {
 
     fn new_link(key: &str) -> Link {
         let usual = words::USUALS.iter().find(|usual| usual.key == key).unwrap();
-        Link::new("https://a/1", "/x/Downloads".into(), usual, None, false)
+        Link::new(
+            "https://a/1",
+            "/x/Downloads".into(),
+            usual,
+            None,
+            false,
+            Place::default(),
+        )
     }
 
     fn usual_item(key: &str, open: bool) -> Item {

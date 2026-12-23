@@ -19,7 +19,7 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// Asks a running operation to stop. Clones share the same state.
 #[derive(Clone, Default)]
-pub struct CancelToken(Arc<AtomicBool>);
+pub struct CancelToken(Arc<AtomicBool>, Option<Arc<CancelToken>>);
 
 impl CancelToken {
     pub fn cancel(&self) {
@@ -27,7 +27,12 @@ impl CancelToken {
     }
 
     pub fn is_cancelled(&self) -> bool {
-        self.0.load(Ordering::SeqCst)
+        self.0.load(Ordering::SeqCst) || self.1.as_ref().is_some_and(|of| of.is_cancelled())
+    }
+
+    /// One that stops with this one, and can be cancelled alone.
+    pub(crate) fn part(&self) -> Self {
+        Self(Arc::default(), Some(Arc::new(self.clone())))
     }
 }
 

@@ -179,12 +179,15 @@ impl<T: Target> Queue<T> {
         let count = |state| self.rows.iter().filter(|row| row.state == state).count();
         // Files from the disk are not a question the app asks.
         let to_choose = |row: &&Row<T>| row.state == State::ToChoose && row.link.is_some();
+        // It waits for an update or for the other lookups.
+        let idle = |row: &&Row<T>| row.state == State::LookingUp && !row.busy;
+        let idle = self.rows.iter().filter(idle).count();
         let failed = count(State::Failed);
         let needs = if failed == 1 { "needs you" } else { "need you" };
         let parts: Vec<_> = [
             (count(State::Running), "running"),
-            (count(State::Waiting), "waiting"),
-            (count(State::LookingUp), "looking up"),
+            (count(State::Waiting) + idle, "waiting"),
+            (count(State::LookingUp) - idle, "looking up"),
             (self.rows.iter().filter(to_choose).count(), "to choose"),
             (failed, needs),
         ]
@@ -414,5 +417,10 @@ mod tests {
             queue.summary().unwrap(),
             "2 running, 1 waiting, 1 looking up, 1 to choose, 2 need you"
         );
+        // Held by the update, so it does not look anything up.
+        queue.ask_for_update();
+        add(&mut queue, &["held"], State::LookingUp);
+        start_all(&mut queue);
+        assert!(queue.summary().unwrap().contains("2 waiting, 1 looking up"));
     }
 }

@@ -12,7 +12,7 @@ use streamstitch::core::cache_scanner::CachePair;
 use streamstitch::core::error::AppError;
 use streamstitch::core::tools::Tools;
 use streamstitch::engine::{
-    AudioChoice, JobEvent, LinkInfo, Saved, StreamKind, UpdateOptions, VideoChoice,
+    AudioChoice, JobEvent, LinkInfo, Place, Saved, StreamKind, UpdateOptions, VideoChoice,
 };
 
 use super::controller::{Controller, Setup};
@@ -172,7 +172,7 @@ echo "[streamstitch:file] \"$dir/$name.mp4\"""#;
 fn with_ytdlp(dir: &Path) -> Ui {
     let tools = Tools {
         ytdlp: script(dir, "yt-dlp", YTDLP),
-        ffmpeg: None,
+        ffmpeg: Some("ffmpeg".into()),
     };
     Ui::new(dir, tools)
 }
@@ -495,16 +495,16 @@ fn a_lookup_can_sign_in_and_try_again() {
     ui.wait_for_status("1 needs you");
     let row = ui.rows()[0].clone();
     assert_eq!(row.note, "This video needs you to be signed in");
-    assert_eq!(row.browser, 0);
+    assert_eq!(row.browser, 1);
     assert!(!ui.read("args").contains("--cookies-from-browser"));
 
     // Still shown when the row is rebuilt.
     let firefox = picture(800, 700);
-    ui.app().invoke_set_row_browser(row.id, 1);
+    ui.app().invoke_set_row_browser(row.id, 2);
     ui.app().invoke_toggle(row.id);
     picture(800, 700);
     ui.app().invoke_toggle(row.id);
-    assert_eq!(ui.rows()[0].browser, 1);
+    assert_eq!(ui.rows()[0].browser, 2);
     let chrome = picture(800, 700);
     assert!(chrome.as_bytes() != firefox.as_bytes(), "still Firefox");
 
@@ -512,6 +512,94 @@ fn a_lookup_can_sign_in_and_try_again() {
     ui.app().invoke_go(row.id);
     ui.wait_for_status("1 to choose");
     assert!(ui.read("args").contains("--cookies-from-browser\nchrome\n"));
+}
+
+#[cfg(unix)]
+#[test]
+fn another_browser_can_be_tried_after_a_missing_one() {
+    let dir = temp();
+    let body = r#"case "$*" in
+*"--cookies-from-browser firefox"*) echo "ERROR: could not find firefox cookies database in '/x'" >&2; exit 1;;
+*"--cookies-from-browser"*) echo "ERROR: gone" >&2; exit 1;;
+*) echo "ERROR: [site] Please sign in to watch" >&2; exit 1;; esac"#;
+    let ytdlp = script(dir.path(), "yt-dlp", body);
+    let ui = Ui::new(
+        dir.path(),
+        Tools {
+            ytdlp,
+            ffmpeg: None,
+        },
+    );
+    ui.save("https://a/1");
+    ui.wait_for_status("1 needs you");
+    let id = ui.rows()[0].id;
+    ui.app().invoke_go(id);
+    ui.wait_until(|| ui.rows()[0].message.contains("could not be read"));
+    assert_eq!(ui.rows()[0].browser, 1);
+    // Another one, then none.
+    ui.app().invoke_set_row_browser(id, 2);
+    ui.app().invoke_go(id);
+    ui.wait_until(|| ui.rows()[0].message == "gone");
+    ui.app().invoke_set_row_browser(id, 0);
+    assert_eq!(ui.rows()[0].browser, 0);
+    ui.app().invoke_go(id);
+    ui.wait_until(|| ui.rows()[0].note.contains("signed in"));
+}
+
+#[cfg(unix)]
+#[test]
+fn another_folder_can_be_tried_after_one_that_refuses() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = temp();
+    let ui = with_ytdlp(dir.path());
+    let locked = dir.path().join("locked");
+    std::fs::create_dir(&locked).unwrap();
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555)).unwrap();
+    ui.controller.set_folder(locked);
+    ui.save("https://a/1");
+    ui.wait_for_status("1 needs you");
+    let row = ui.rows()[0].clone();
+    assert!(row.message.starts_with("The system said:"));
+    assert_eq!(row.place, "in locked");
+    ui.controller.set_place(row.id, dir.path().join("open"));
+    ui.write("go-1", "");
+    ui.app().invoke_go(row.id);
+    ui.wait_for_status("Nothing running");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_stop_as_a_lookup_ends_does_not_choose_for_the_person() {
+    let dir = temp();
+    let ui = with_ytdlp(dir.path());
+    ui.write("1.json", LOOKED_UP);
+    ui.app().set_links("https://a/1".into());
+    ui.app().invoke_choose();
+    // It ends, and the window has not shown it yet.
+    std::thread::sleep(Duration::from_millis(1500));
+    let id = ui.rows()[0].id;
+    ui.app().invoke_act(id);
+    ui.app().invoke_drain();
+    assert_eq!(ui.rows()[0].side, "Stopped");
+    ui.app().invoke_go(id);
+    assert_eq!(ui.app().get_status(), "1 looking up");
+    ui.wait_for_status("1 to choose");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_double_click_removes_one_row() {
+    let dir = temp();
+    let ui = with_ytdlp(dir.path());
+    ui.save("https://a/1 https://a/2 https://a/3 https://a/4");
+    // Both on the button of the third row, which moves away.
+    ui.app().invoke_act(ui.rows()[2].id);
+    ui.app().invoke_act(ui.rows()[2].id);
+    assert_eq!(ui.rows().len(), 3);
+    std::thread::sleep(Duration::from_millis(450));
+    ui.app().invoke_act(ui.rows()[2].id);
+    assert_eq!(ui.rows().len(), 2);
+    ui.controller.shut_down();
 }
 
 // ── Joining ─────────────────────────────────────────────────────────────────
@@ -920,7 +1008,14 @@ const LONG: &str = "Everything you ever wanted to know about restoring a wooden 
 
 fn link_item(title: &str, usual: usize, open: bool) -> Item {
     let folder = PathBuf::from("/Users/me/Downloads");
-    let link = Link::new("https://example.com/v", folder, &USUALS[usual], None, false);
+    let link = Link::new(
+        "https://example.com/v",
+        folder,
+        &USUALS[usual],
+        None,
+        false,
+        Place::default(),
+    );
     let mut item = Item::new(Work::Link(Box::new(link)), open);
     item.read(JobEvent::Title {
         title: title.into(),
@@ -986,12 +1081,20 @@ fn choices(title: &str, many: bool) -> (Item, State) {
     if many {
         folder.push(LONG.repeat(2));
     }
-    let mut link = Link::new("https://example.com/v", folder, &USUALS[1], None, true);
+    let mut link = Link::new(
+        "https://example.com/v",
+        folder,
+        &USUALS[1],
+        None,
+        true,
+        Place::default(),
+    );
     let video = |height, mb: u64| VideoChoice {
         id: String::new(),
         height: Some(height),
         size: Some(mb << 20),
         has_audio: false,
+        extension: None,
     };
     let audio = |language: &str| AudioChoice {
         id: String::new(),

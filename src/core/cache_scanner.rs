@@ -18,6 +18,9 @@ pub fn scan(folder: &Path) -> Result<Vec<CachePair>, AppError> {
         return Err(AppError::FileNotFound(folder.display().to_string()));
     }
 
+    // A folder that cannot be read is not an empty one.
+    std::fs::read_dir(folder)?;
+
     let mut pairs = Vec::new();
     for entry in WalkDir::new(folder).into_iter().filter_map(|e| e.ok()) {
         if !entry.file_type().is_dir() {
