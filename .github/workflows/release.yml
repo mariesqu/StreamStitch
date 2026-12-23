@@ -32,7 +32,7 @@ jobs:
         include:
           - os: windows-latest
             target: x86_64-pc-windows-msvc
-          - os: macos-latest
+          - os: macos-15-intel
             target: x86_64-apple-darwin
           - os: macos-latest
             target: aarch64-apple-darwin
@@ -67,6 +67,7 @@ jobs:
 
       - run: bash scripts/download-sidecars.sh ${{ matrix.target }}
       - run: bash scripts/package.sh ${{ matrix.target }}
+      - run: bash scripts/smoke-test.sh ${{ matrix.target }}
 
       - uses: actions/upload-artifact@v4
         with:
