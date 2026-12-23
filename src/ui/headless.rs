@@ -1,6 +1,9 @@
 //! Runs the window in a test without a display: Slint's software renderer
 //! draws it into memory. From Quill.
 
+// Some are only for tests that do not run on Windows.
+#![cfg_attr(not(unix), allow(dead_code, unused_imports))]
+
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;

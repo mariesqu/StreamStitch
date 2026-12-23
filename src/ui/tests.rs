@@ -1,6 +1,9 @@
 //! Drives the window as a user does, with small scripts in place of yt-dlp
 //! and ffmpeg.
 
+// Many tests use shell scripts, so they and their helpers are for Unix only.
+#![cfg_attr(not(unix), allow(dead_code, unused_imports))]
+
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
