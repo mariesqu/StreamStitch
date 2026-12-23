@@ -1,6 +1,8 @@
-//! Runs what the buttons ask for on a worker thread and shows how it goes.
+//! Runs what the list asks for on worker threads and shows how it goes.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeSet;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -11,28 +13,47 @@ use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel, Weak};
 use streamstitch::core::cache_scanner::{scan, CachePair};
 use streamstitch::core::error::AppError;
 use streamstitch::core::process::CancelToken;
+use streamstitch::core::settings::Settings;
 use streamstitch::core::tools::Tools;
 use streamstitch::core::version::Version;
 use streamstitch::engine::{
-    self, BatchResult, DownloadOptions, Event, MergeOptions, Update, UpdateOptions,
+    self, BatchResult, EmitJob, Event, JobEvent, LinkInfo, Saved, Update, UpdateOptions,
 };
 
-use super::{App, LineKind, LogLine, MainWindow, Tab};
+use super::item::{Files, Folder, Item, Link, Work};
+use super::queue::{Queue, Row as QueueRow, Start, State, Update as UpdateState};
+use super::words::{self, Usual, BROWSERS, USUALS};
+use super::{App, MainWindow, Row};
 
-/// From the worker thread to the UI thread.
-enum Message {
-    Engine(Event),
-    Finished(Result<Done, AppError>),
-    Scanned(PathBuf, Result<Vec<CachePair>, AppError>),
-    /// The yt-dlp to use, found by the check at the start.
-    Checked(PathBuf, Version),
+const NO_BROWSER: &str = "None";
+
+/// What the window works with. A test gives its own.
+pub struct Setup {
+    pub tools: Tools,
+    /// `None` when there is no folder for them.
+    pub updates: Option<UpdateOptions>,
+    /// `None` when there is no folder for it.
+    pub settings_file: Option<PathBuf>,
+    /// Selects a file in the file manager.
+    pub show_file: fn(&Path) -> io::Result<()>,
 }
 
-enum Done {
-    Download,
-    Merge { size_mb: f64 },
-    Batch(BatchResult),
-    Update(Update),
+/// From the worker threads to the UI thread. The number is the row.
+enum Message {
+    Event(i32, JobEvent),
+    Finished(i32, Outcome),
+    Update(Event),
+    Updated(Result<Update, AppError>),
+    /// The yt-dlp to use, found by the check at the start.
+    Checked(PathBuf, Version),
+    NeedsRepair(i32, PathBuf),
+}
+
+enum Outcome {
+    Saved(Result<Saved, AppError>),
+    Joined(Result<BatchResult, AppError>),
+    LookedUp(Result<LinkInfo, AppError>),
+    Scanned(Result<Vec<CachePair>, AppError>),
 }
 
 struct Job {
@@ -57,13 +78,21 @@ impl Outbox {
 
 pub struct Controller {
     window: Weak<MainWindow>,
+    /// The yt-dlp in it changes with an update.
     tools: RefCell<Tools>,
-    /// `None` when there is no folder for them.
     updates: Option<UpdateOptions>,
+    settings_file: Option<PathBuf>,
+    show_file: fn(&Path) -> io::Result<()>,
+    settings: RefCell<Settings>,
+    queue: RefCell<Queue<Item>>,
+    /// The rows that may look different since the last `refresh`.
+    changed: RefCell<BTreeSet<i32>>,
+    model: Rc<VecModel<Row>>,
+    /// With the row that each one is for.
+    jobs: RefCell<Vec<(i32, Job)>>,
     check: RefCell<Option<Job>>,
-    log: Rc<VecModel<LogLine>>,
-    pairs: RefCell<Vec<CachePair>>,
-    job: RefCell<Option<Job>>,
+    update: RefCell<Option<Job>>,
+    closing: Cell<bool>,
     inbox: Receiver<Message>,
     outbox: Outbox,
 }
@@ -73,71 +102,370 @@ impl Controller {
     /// window's `drain`.
     pub fn new(
         window: &MainWindow,
-        tools: Tools,
-        updates: Option<UpdateOptions>,
+        setup: Setup,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Rc<Self> {
         let (sender, inbox) = channel();
+        let settings = setup.settings_file.as_deref().map(Settings::load);
         let controller = Rc::new(Self {
             window: window.as_weak(),
-            tools: RefCell::new(tools),
-            updates,
+            tools: RefCell::new(setup.tools),
+            updates: setup.updates,
+            settings_file: setup.settings_file,
+            show_file: setup.show_file,
+            settings: RefCell::new(settings.unwrap_or_default()),
+            queue: RefCell::new(Queue::new()),
+            changed: RefCell::default(),
+            model: Rc::default(),
+            jobs: RefCell::default(),
             check: RefCell::default(),
-            log: Rc::default(),
-            pairs: RefCell::default(),
-            job: RefCell::default(),
+            update: RefCell::default(),
+            closing: Cell::new(false),
             inbox,
             outbox: Outbox {
                 sender,
                 wake: Arc::new(wake),
             },
         });
-
-        let app = window.global::<App>();
-        app.set_ytdlp_found(controller.tools.borrow().ytdlp.is_some());
-        app.set_ffmpeg_found(controller.tools.borrow().ffmpeg.is_some());
-        app.set_log(ModelRc::from(Rc::clone(&controller.log)));
-
-        let on = |action: fn(&Self)| {
-            let controller = Rc::downgrade(&controller);
-            move || {
-                if let Some(controller) = controller.upgrade() {
-                    action(&controller);
-                }
-            }
-        };
-        app.on_start(on(Self::start));
-        app.on_cancel(on(Self::cancel));
-        app.on_scan(on(Self::scan));
-        app.on_update_ytdlp(on(Self::update_ytdlp));
-        app.on_paste_url(on(Self::paste_url));
-        app.on_copy_log(on(Self::copy_log));
-        app.on_drain(on(Self::drain));
+        controller.connect(&window.global::<App>());
+        controller.show_settings();
+        controller.show_status();
         controller.check_ytdlp();
         controller
     }
 
-    /// The video file dialog's answer. Suggests an output next to it.
-    pub fn video_picked(&self, path: &Path) {
-        self.with_app(|app| {
-            app.set_video_path(text(path));
-            if app.get_merge_output().is_empty() {
-                let stem = path.file_stem().unwrap_or_default().to_string_lossy();
-                app.set_merge_output(text(&path.with_file_name(format!("{stem}_merged.mp4"))));
+    fn connect(self: &Rc<Self>, app: &App) {
+        let usuals: VecModel<SharedString> = USUALS.iter().map(|u| u.label.into()).collect();
+        let browsers: VecModel<SharedString> = BROWSERS.iter().map(|b| (*b).into()).collect();
+        let or_none = [NO_BROWSER].into_iter().chain(BROWSERS);
+        let or_none: VecModel<SharedString> = or_none.map(SharedString::from).collect();
+        app.set_usuals(ModelRc::new(usuals));
+        app.set_browsers(ModelRc::new(browsers));
+        app.set_browsers_or_none(ModelRc::new(or_none));
+        app.set_rows(ModelRc::from(Rc::clone(&self.model)));
+
+        let on = |action: fn(&Self)| {
+            let weak = Rc::downgrade(self);
+            move || {
+                if let Some(controller) = weak.upgrade() {
+                    action(&controller);
+                }
             }
-        });
+        };
+        app.on_save(on(|c| c.add_links(false)));
+        app.on_choose(on(|c| c.add_links(true)));
+        app.on_links_edited(on(|c| c.notice("")));
+        app.on_join_files(on(Self::add_files));
+        app.on_update_ytdlp(on(Self::ask_for_update));
+        app.on_stop_update(on(Self::stop_update));
+        app.on_close_update(on(|c| c.say_update("", false)));
+        app.on_drain(on(Self::drain));
+
+        // The number is a row, or an entry of a select.
+        let on_number = |action: fn(&Self, i32)| {
+            let weak = Rc::downgrade(self);
+            move |number| {
+                if let Some(controller) = weak.upgrade() {
+                    action(&controller, number);
+                }
+            }
+        };
+        app.on_toggle(on_number(|c, id| {
+            c.change(id, |row| row.item.open = !row.item.open);
+        }));
+        app.on_toggle_log(on_number(|c, id| {
+            c.change(id, |row| row.item.log_shown = !row.item.log_shown);
+        }));
+        app.on_act(on_number(Self::act));
+        app.on_go(on_number(Self::go));
+        app.on_remove(on_number(Self::remove));
+        app.on_show_file(on_number(Self::show_result));
+        app.on_copy_log(on_number(Self::copy_log));
+        app.on_set_usual(on_number(Self::set_usual));
+        app.on_set_browser(on_number(Self::set_browser));
+
+        let on_part = |action: fn(&Self, i32, usize)| {
+            let weak = Rc::downgrade(self);
+            move |id, index| {
+                if let (Some(controller), Ok(index)) = (weak.upgrade(), usize::try_from(index)) {
+                    action(&controller, id, index);
+                }
+            }
+        };
+        app.on_choose_video(on_part(|c, id, index| {
+            c.change_link(id, |link| link.choose_video(index));
+        }));
+        app.on_choose_audio(on_part(|c, id, index| {
+            c.change_link(id, |link| link.choose_audio(index));
+        }));
+        app.on_set_row_browser(on_part(|c, id, index| {
+            if index < BROWSERS.len() {
+                c.change_link(id, |link| link.asked_browser = index);
+            }
+        }));
+        app.on_show_pair(on_part(Self::show_pair));
     }
 
     /// Stop what is running, so that no child outlives the app.
     pub fn shut_down(&self) {
-        let jobs = [self.job.take(), self.check.take()];
-        for job in jobs.iter().flatten() {
+        self.closing.set(true);
+        let mut jobs: Vec<_> = self.jobs.take().into_iter().map(|(_, job)| job).collect();
+        jobs.extend(self.check.take());
+        jobs.extend(self.update.take());
+        for job in &jobs {
             job.cancel.cancel();
         }
-        for job in jobs.into_iter().flatten() {
+        for job in jobs {
             let _ = job.thread.join();
         }
     }
+
+    // ── What the buttons do ─────────────────────────────────────────────────
+
+    fn add_links(&self, choose: bool) {
+        let Some(window) = self.window.upgrade() else {
+            return;
+        };
+        let app = window.global::<App>();
+        let text = app.get_links();
+        let settings = self.settings.borrow().clone();
+        let items: Vec<_> = text
+            .split_whitespace()
+            .map(|url| {
+                let folder = settings.folder.clone();
+                let link = Link::new(url, folder, usual(&settings), browser(&settings), choose);
+                let item = Item::new(Work::Link(Box::new(link)), choose);
+                (Some(url.into()), item)
+            })
+            .collect();
+        if items.is_empty() {
+            return self.notice("Paste the link of a video first.");
+        }
+        let state = if choose {
+            State::LookingUp
+        } else {
+            State::Waiting
+        };
+        app.set_links("".into());
+        self.add(state, items);
+    }
+
+    fn add_files(&self) {
+        let item = Item::new(Work::Files(Files::default()), true);
+        self.add(State::ToChoose, vec![(None, item)]);
+    }
+
+    /// The folder dialog's answer.
+    pub fn add_folder(&self, path: PathBuf) {
+        let item = Item::new(Work::Folder(Folder::new(path)), true);
+        self.add(State::LookingUp, vec![(None, item)]);
+    }
+
+    fn add(&self, state: State, items: Vec<(Option<String>, Item)>) {
+        let ids = self.queue.borrow_mut().add(state, items);
+        for (position, id) in ids.into_iter().enumerate() {
+            let row = Row {
+                id,
+                ..Row::default()
+            };
+            self.model.insert(position, row);
+            self.changed.borrow_mut().insert(id);
+        }
+        self.refresh();
+        self.with_app(|app| {
+            app.set_notice("".into());
+            app.set_settings_open(false);
+            app.set_added(app.get_added() + 1);
+        });
+    }
+
+    /// The button of a closed row.
+    fn act(&self, id: i32) {
+        match self.with_row(id, |row| (row.state, row.link.is_some())) {
+            Some((State::Done, _)) => self.show_result(id),
+            Some((State::Running, _) | (State::LookingUp, true)) => self.stop(id),
+            Some(_) => self.remove(id),
+            None => {}
+        }
+    }
+
+    /// The main button of an open row.
+    fn go(&self, id: i32) {
+        self.change(id, |row| {
+            let again = matches!(row.state, State::Failed | State::Stopped);
+            if !again && row.state != State::ToChoose {
+                return;
+            }
+            let sign_in = row.item.problem.as_ref().is_some_and(|p| p.sign_in);
+            let looks_up = match &mut row.item.work {
+                Work::Link(link) => {
+                    if sign_in {
+                        link.browser = Some(link.asked_browser);
+                    }
+                    link.choose && link.info.is_none()
+                }
+                Work::Files(files) if files.ready().is_err() => return,
+                Work::Files(_) => false,
+                Work::Folder(folder) => folder.pairs().is_empty(),
+            };
+            row.item.start_over();
+            row.state = if looks_up {
+                State::LookingUp
+            } else {
+                State::Waiting
+            };
+        });
+    }
+
+    /// The row stays as it is until its thread has ended.
+    fn stop(&self, id: i32) {
+        for (row, job) in &*self.jobs.borrow() {
+            if *row == id {
+                job.cancel.cancel();
+            }
+        }
+        self.change(id, |row| {
+            if !row.busy {
+                row.state = State::Stopped; // it waited for an update
+                row.item.open = true;
+            }
+        });
+    }
+
+    fn remove(&self, id: i32) {
+        let position = self.queue.borrow_mut().remove(id);
+        if let Some(position) = position {
+            self.model.remove(position);
+            self.refresh();
+        }
+    }
+
+    fn show_result(&self, id: i32) {
+        let path = self.with_row(id, |row| row.item.result().map(Path::to_path_buf));
+        self.show_in_file_manager(path.flatten());
+    }
+
+    fn show_pair(&self, id: i32, index: usize) {
+        let path = self.with_row(id, |row| match &row.item.work {
+            Work::Folder(folder) => folder.saved(index).map(Path::to_path_buf),
+            _ => None,
+        });
+        self.show_in_file_manager(path.flatten());
+    }
+
+    fn show_in_file_manager(&self, path: Option<PathBuf>) {
+        let Some(path) = path else { return };
+        match (self.show_file)(&path) {
+            Ok(()) => self.notice(""),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                self.notice(&format!("This is not there any more: {}", path.display()));
+            }
+            Err(e) => self.notice(&format!("Could not show {}: {e}", path.display())),
+        }
+    }
+
+    fn copy_log(&self, id: i32) {
+        let Some(text) = self.with_row(id, |row| row.item.log.text()) else {
+            return;
+        };
+        let copied = arboard::Clipboard::new().and_then(|mut board| board.set_text(text.as_str()));
+        match copied {
+            Ok(()) => self.notice(""),
+            Err(e) => self.notice(&format!("Could not copy the log: {e}")),
+        }
+    }
+
+    // ── Files and folders, from the dialogs ─────────────────────────────────
+
+    pub fn set_video(&self, id: i32, path: PathBuf) {
+        self.change_files(id, |files| files.set_video(&path));
+        self.look_at_header(id, path);
+    }
+
+    pub fn set_audio(&self, id: i32, path: PathBuf) {
+        self.change_files(id, |files| files.set_audio(&path));
+        self.look_at_header(id, path);
+    }
+
+    pub fn set_output(&self, id: i32, path: &Path) {
+        self.change_files(id, |files| files.set_output(path));
+    }
+
+    /// Where the row saves: a file for two files, else a folder.
+    pub fn output(&self, id: i32) -> Option<PathBuf> {
+        let output = self.with_row(id, |row| match &row.item.work {
+            Work::Files(files) => files.output().map(Path::to_path_buf),
+            Work::Link(link) => Some(link.folder.clone()),
+            Work::Folder(folder) => Some(folder.output.clone()),
+        });
+        output.flatten()
+    }
+
+    pub fn set_place(&self, id: i32, place: PathBuf) {
+        self.change(id, |row| match &mut row.item.work {
+            Work::Link(link) => link.folder = place,
+            Work::Folder(folder) => folder.output = place,
+            Work::Files(_) => {}
+        });
+    }
+
+    /// Not on this thread: the disk may be slow.
+    fn look_at_header(&self, id: i32, path: PathBuf) {
+        let outbox = self.outbox.clone();
+        std::thread::spawn(move || {
+            if engine::needs_repair(&path) {
+                outbox.send(Message::NeedsRepair(id, path));
+            }
+        });
+    }
+
+    // ── The settings ────────────────────────────────────────────────────────
+
+    pub fn folder(&self) -> PathBuf {
+        self.settings.borrow().folder.clone()
+    }
+
+    pub fn set_folder(&self, folder: PathBuf) {
+        self.change_settings(|settings| settings.folder = folder);
+    }
+
+    fn set_usual(&self, index: i32) {
+        if let Some(usual) = usize::try_from(index).ok().and_then(|i| USUALS.get(i)) {
+            self.change_settings(|settings| settings.usual = usual.key.into());
+        }
+    }
+
+    /// 0 is no browser.
+    fn set_browser(&self, index: i32) {
+        let index = usize::try_from(index - 1).ok();
+        let name = index.and_then(|i| BROWSERS.get(i)).unwrap_or(&NO_BROWSER);
+        self.change_settings(|settings| settings.browser = (*name).into());
+    }
+
+    fn change_settings(&self, change: impl FnOnce(&mut Settings)) {
+        change(&mut self.settings.borrow_mut());
+        if let Some(file) = &self.settings_file {
+            match self.settings.borrow().save(file) {
+                Ok(()) => self.notice(""),
+                Err(e) => self.notice(&format!("Could not keep the settings: {e}")),
+            }
+        }
+        self.show_settings();
+        self.show_status();
+    }
+
+    fn show_settings(&self) {
+        let settings = self.settings.borrow();
+        self.with_app(|app| {
+            let key = usual(&settings).key;
+            let index = USUALS.iter().position(|usual| usual.key == key);
+            app.set_usual(index.unwrap_or(0) as i32);
+            app.set_browser(browser(&settings).map_or(0, |index| index as i32 + 1));
+            app.set_folder(settings.folder.to_string_lossy().as_ref().into());
+        });
+    }
+
+    // ── yt-dlp and its update ───────────────────────────────────────────────
 
     /// Finds out which yt-dlp is the newest, while the app can be used: each
     /// one takes seconds to say its version.
@@ -145,289 +473,306 @@ impl Controller {
         let Some(updates) = &self.updates else {
             return;
         };
-        let cancel = CancelToken::default();
-        let (tools, folder) = (self.tools.borrow().clone(), updates.folder.clone());
-        let (token, outbox) = (cancel.clone(), self.outbox.clone());
-        let thread = std::thread::spawn(move || {
-            if let Ok(Some((ytdlp, version))) = tools.newest_ytdlp(&folder, &token) {
+        let folder = updates.folder.clone();
+        let job = self.spawn(move |tools, cancel, outbox| {
+            if let Ok(Some((ytdlp, version))) = tools.newest_ytdlp(&folder, cancel) {
                 outbox.send(Message::Checked(ytdlp, version));
             }
         });
-        self.check.replace(Some(Job { cancel, thread }));
+        self.check.replace(Some(job));
     }
 
     /// From the next job on.
-    fn use_ytdlp(&self, app: &App, ytdlp: PathBuf, version: &Version) {
+    fn use_ytdlp(&self, ytdlp: PathBuf, version: &Version) {
         self.tools.borrow_mut().ytdlp = Some(ytdlp);
-        app.set_ytdlp_found(true);
-        app.set_ytdlp_version(version.to_string().into());
+        self.with_app(|app| app.set_ytdlp(version.to_string().into()));
     }
 
-    fn start(&self) {
-        self.with_app(|app| {
-            if app.get_processing() || app.get_scanning() {
-                return;
-            }
-            self.log.clear();
-            match app.get_tab() {
-                Tab::Download => self.start_download(app),
-                Tab::Merge => self.start_merge(app),
-                Tab::Batch => self.start_batch(app),
-            }
-        });
-    }
-
-    fn start_download(&self, app: &App) {
-        let url = trimmed(app.get_url());
-        let output_dir = trimmed(app.get_download_folder());
-        if url.is_empty() {
-            return self.add_line("Error: Please paste a video URL.");
+    fn ask_for_update(&self) {
+        if self.updates.is_none() {
+            return self.say_update("This system has no folder for application data.", true);
         }
-        if output_dir.is_empty() {
-            return self.add_line("Error: Please select an output folder.");
-        }
-        let options = DownloadOptions {
-            url,
-            output_dir,
-            quality: app.get_quality().into(),
-            format: app.get_format().into(),
-            cookie_browser: app.get_use_cookies().then(|| app.get_browser().into()),
-        };
-        self.run(app, "Downloading...", move |tools, cancel, emit| {
-            engine::download(tools, &options, cancel, emit).map(|()| Done::Download)
-        });
-    }
-
-    fn start_merge(&self, app: &App) {
-        let video = trimmed(app.get_video_path());
-        let audio = trimmed(app.get_audio_path());
-        let output = trimmed(app.get_merge_output());
-        if video.is_empty() || audio.is_empty() || output.is_empty() {
-            return self.add_line("Error: Please select video, audio, and output files.");
-        }
-        let options = MergeOptions {
-            video_path: video.into(),
-            audio_path: audio.into(),
-            output_path: output.into(),
-            fix_headers: app.get_fix_headers(),
-        };
-        self.run(app, "Merging...", move |tools, cancel, emit| {
-            engine::merge(tools, &options, cancel, emit).map(|size_mb| Done::Merge { size_mb })
-        });
-    }
-
-    fn start_batch(&self, app: &App) {
-        let pairs = self.pairs.borrow().clone();
-        let output = PathBuf::from(trimmed(app.get_batch_output()));
-        if pairs.is_empty() {
-            return self.add_line("Error: Scan a folder first.");
-        }
-        if output.as_os_str().is_empty() {
-            return self.add_line("Error: Select an output folder.");
-        }
-        self.run(app, "Batch merging...", move |tools, cancel, emit| {
-            engine::batch_merge(tools, &pairs, &output, cancel, emit).map(Done::Batch)
-        });
-    }
-
-    fn update_ytdlp(&self) {
-        self.with_app(|app| {
-            if app.get_processing() || app.get_scanning() {
-                return;
-            }
-            self.log.clear();
-            let Some(options) = self.updates.clone() else {
-                return self.add_line("Error: This system has no folder for application data.");
-            };
-            self.run(app, "Updating yt-dlp...", move |tools, cancel, emit| {
-                engine::update_ytdlp(tools, &options, cancel, emit).map(Done::Update)
-            });
-        });
-    }
-
-    fn run(
-        &self,
-        app: &App,
-        status: &str,
-        work: impl FnOnce(&Tools, &CancelToken, engine::Emit) -> Result<Done, AppError> + Send + 'static,
-    ) {
-        app.set_status(status.into());
-        app.set_progress(-1.0);
-        app.set_processing(true);
-
-        let cancel = CancelToken::default();
-        let tools = self.tools.borrow().clone();
-        let (token, outbox) = (cancel.clone(), self.outbox.clone());
-        let thread = std::thread::spawn(move || {
-            let result = work(&tools, &token, &|event| outbox.send(Message::Engine(event)));
-            outbox.send(Message::Finished(result));
-        });
-        self.job.replace(Some(Job { cancel, thread }));
-    }
-
-    fn cancel(&self) {
-        if is_cancelled(&self.job) {
+        if self.queue.borrow().update() != UpdateState::No {
             return;
         }
-        if let Some(job) = &*self.job.borrow() {
-            job.cancel.cancel();
-            self.add_line("Operation cancelled by user.");
-            self.with_app(|app| app.set_status("Cancelled".into()));
-        }
+        self.queue.borrow_mut().ask_for_update();
+        let text = "The yt-dlp update starts when nothing runs any more.";
+        self.say_update(text, false);
+        self.refresh();
     }
 
-    fn scan(&self) {
-        self.with_app(|app| {
-            let folder = PathBuf::from(trimmed(app.get_cache_folder()));
-            if folder.as_os_str().is_empty() || app.get_processing() || app.get_scanning() {
-                return;
-            }
-            self.log.clear();
-            self.add_line(&format!("Scanning: {}", folder.display()));
-            app.set_scanning(true);
-            let outbox = self.outbox.clone();
-            std::thread::spawn(move || {
-                let found = scan(&folder);
-                outbox.send(Message::Scanned(folder, found));
-            });
-        });
-    }
-
-    fn paste_url(&self) {
-        // Nothing to paste when the clipboard holds no text.
-        if let Ok(url) = arboard::Clipboard::new().and_then(|mut board| board.get_text()) {
-            self.with_app(|app| app.set_url(url.trim().into()));
-        }
-    }
-
-    fn copy_log(&self) {
-        let lines: Vec<_> = self.log.iter().map(|line| line.text.to_string()).collect();
-        let copied =
-            arboard::Clipboard::new().and_then(|mut board| board.set_text(lines.join("\n")));
-        let status = match copied {
-            Ok(()) => "Log copied".into(),
-            Err(e) => format!("Could not copy the log: {e}"),
+    fn start_update(&self) {
+        let Some(options) = self.updates.clone() else {
+            return;
         };
-        self.with_app(|app| {
-            if !app.get_processing() {
-                app.set_status(status.into());
-            }
+        self.say_update("Updating yt-dlp…", false);
+        let job = self.spawn(move |tools, cancel, outbox| {
+            let emit = |event| outbox.send(Message::Update(event));
+            let result = engine::update_ytdlp(tools, &options, cancel, &emit);
+            outbox.send(Message::Updated(result));
         });
+        self.update.replace(Some(job));
     }
 
-    /// Show what the worker thread sent.
-    fn drain(&self) {
-        while let Ok(message) = self.inbox.try_recv() {
-            self.with_app(|app| match message {
-                Message::Engine(event) => self.show(app, event),
-                Message::Finished(result) => self.finish(app, result),
-                Message::Scanned(folder, found) => self.show_pairs(app, &folder, found),
-                Message::Checked(ytdlp, version) => {
-                    // Older news than an update.
-                    if !is_cancelled(&self.check) {
-                        self.use_ytdlp(app, ytdlp, &version);
-                    }
-                }
-            });
+    fn stop_update(&self) {
+        if let Some(job) = &*self.update.borrow() {
+            return job.cancel.cancel();
         }
+        self.queue.borrow_mut().finish_update();
+        self.say_update("", false);
+        self.refresh();
     }
 
-    fn show(&self, app: &App, event: Event) {
-        if is_cancelled(&self.job) {
-            return; // sent before the worker noticed
-        }
+    fn update_progress(&self, event: Event) {
         match event {
-            Event::Log(line) => self.add_line(&line),
-            Event::DownloadProgress { percent, eta } => {
-                app.set_progress(percent as f32);
-                let mut status = format!("Downloading... {percent:.1}%");
-                if !eta.is_empty() {
-                    status += &format!(" ETA {eta}");
-                }
-                app.set_status(status.into());
+            Event::Log(line) => self.say_update(&line, false),
+            Event::UpdateProgress { percent } => {
+                self.say_update(&format!("Downloading yt-dlp: {percent:.0}%"), false);
             }
-            Event::UpdateProgress { percent } => app.set_progress(percent as f32),
-            Event::BatchProgress {
-                current,
-                total,
-                title,
-                ok: _,
-            } => {
-                app.set_progress(current as f32 / total as f32 * 100.0);
-                app.set_status(format!("Batch: {current}/{total} - {title}").into());
-            }
+            _ => {}
         }
     }
 
-    fn finish(&self, app: &App, result: Result<Done, AppError>) {
-        let (line, status) = match result {
-            Ok(Done::Download) => (
-                "\nDownload complete!".into(),
-                "Download complete!".to_string(),
-            ),
-            Ok(Done::Merge { size_mb }) => (
-                format!("\nMerged! ({size_mb:.1} MB)"),
-                format!("Done! {size_mb:.1} MB"),
-            ),
-            Ok(Done::Batch(BatchResult { ok, failed })) => (
-                format!("\nDone: {ok} OK, {failed} failed"),
-                format!("Batch done: {ok} OK, {failed} failed"),
-            ),
-            Ok(Done::Update(update)) => {
+    fn finish_update(&self, result: Result<Update, AppError>) {
+        self.update.take();
+        self.queue.borrow_mut().finish_update();
+        match result {
+            Ok(update) => {
                 if let Some(check) = &*self.check.borrow() {
                     check.cancel.cancel();
                 }
                 let version = &update.version;
-                let status = if update.updated {
+                self.use_ytdlp(update.ytdlp, version);
+                let text = if update.updated {
                     format!("yt-dlp updated to {version}")
                 } else {
                     format!("yt-dlp is up to date ({version})")
                 };
-                self.use_ytdlp(app, update.ytdlp, version);
-                (format!("\n{status}"), status)
+                self.say_update(&text, false);
             }
-            // `cancel` has already said so.
-            Err(AppError::Cancelled) => (String::new(), "Cancelled".into()),
-            Err(e) => (format!("Error: {e}"), "Error".into()),
-        };
-        if !line.is_empty() {
-            self.add_line(&line);
-        }
-        app.set_status(status.into());
-        app.set_processing(false);
-        app.set_progress(-1.0);
-        self.job.take();
-    }
-
-    fn show_pairs(&self, app: &App, folder: &Path, found: Result<Vec<CachePair>, AppError>) {
-        app.set_scanning(false);
-        let pairs = match found {
-            Ok(pairs) => pairs,
-            Err(e) => return self.add_line(&format!("Error: {e}")),
-        };
-        if pairs.is_empty() {
-            self.add_line("No video+audio pairs found.");
-            app.set_status("No pairs found".into());
-        } else {
-            for (i, pair) in pairs.iter().enumerate() {
-                self.add_line(&format!("Found: {}. {}", i + 1, pair.title));
-            }
-            self.add_line(&format!("\nTotal: {} pairs", pairs.len()));
-            app.set_status(format!("Found {} pairs", pairs.len()).into());
-            if app.get_batch_output().is_empty() {
-                app.set_batch_output(text(&folder.join("merged_output")));
+            Err(AppError::Cancelled) => self.say_update("The yt-dlp update was stopped.", false),
+            Err(e) => {
+                let text = format!("yt-dlp was not updated. {}", words::problem(&e));
+                self.say_update(&text, true);
             }
         }
-        let titles: Vec<SharedString> = pairs.iter().map(|p| p.title.as_str().into()).collect();
-        app.set_pairs(ModelRc::new(VecModel::from(titles)));
-        self.pairs.replace(pairs);
     }
 
-    fn add_line(&self, line: &str) {
-        self.log.push(LogLine {
-            text: line.into(),
-            kind: kind(line),
+    fn say_update(&self, text: &str, failed: bool) {
+        self.with_app(|app| {
+            app.set_update_text(text.into());
+            app.set_update_failed(failed);
         });
+    }
+
+    // ── The work ────────────────────────────────────────────────────────────
+
+    fn spawn(&self, work: impl FnOnce(&Tools, &CancelToken, &Outbox) + Send + 'static) -> Job {
+        let cancel = CancelToken::default();
+        let tools = self.tools.borrow().clone();
+        let (token, outbox) = (cancel.clone(), self.outbox.clone());
+        let thread = std::thread::spawn(move || work(&tools, &token, &outbox));
+        Job { cancel, thread }
+    }
+
+    fn run(
+        &self,
+        id: i32,
+        work: impl FnOnce(&Tools, &CancelToken, EmitJob) -> Outcome + Send + 'static,
+    ) {
+        let job = self.spawn(move |tools, cancel, outbox| {
+            let emit = |event| outbox.send(Message::Event(id, event));
+            let outcome = work(tools, cancel, &emit);
+            outbox.send(Message::Finished(id, outcome));
+        });
+        self.jobs.borrow_mut().push((id, job));
+    }
+
+    /// Starts what the queue allows.
+    fn start_next(&self) {
+        while !self.closing.get() {
+            let next = self.queue.borrow_mut().start_next();
+            match next {
+                None => return,
+                Some(Start::Update) => self.start_update(),
+                Some(Start::LookUp(id)) => self.start_lookup(id),
+                Some(Start::Job(id)) => self.start_job(id),
+            }
+        }
+    }
+
+    fn start_lookup(&self, id: i32) {
+        self.changed.borrow_mut().insert(id);
+        self.with_row(id, |row| match &row.item.work {
+            Work::Link(link) => {
+                let (url, browser) = (link.url.clone(), link.cookie_browser());
+                self.run(id, move |tools, cancel, emit| {
+                    let browser = browser.as_deref();
+                    Outcome::LookedUp(engine::look_up(tools, &url, browser, cancel, emit))
+                });
+            }
+            // Not one of the jobs: it cannot be stopped, and starts no child.
+            Work::Folder(folder) => {
+                let (path, outbox) = (folder.path.clone(), self.outbox.clone());
+                std::thread::spawn(move || {
+                    outbox.send(Message::Finished(id, Outcome::Scanned(scan(&path))));
+                });
+            }
+            Work::Files(_) => {}
+        });
+    }
+
+    fn start_job(&self, id: i32) {
+        self.changed.borrow_mut().insert(id);
+        self.with_row(id, |row| match &row.item.work {
+            Work::Link(link) => {
+                let options = link.options();
+                self.run(id, move |tools, cancel, emit| {
+                    Outcome::Saved(engine::save(tools, &options, cancel, emit))
+                });
+            }
+            Work::Files(files) => {
+                let ready = files.ready();
+                self.run(id, move |tools, cancel, emit| {
+                    Outcome::Saved(match ready {
+                        Ok((video, audio, output)) => {
+                            engine::join(tools, &video, &audio, &output, cancel, emit)
+                        }
+                        Err(reason) => Err(AppError::Other(reason.into())),
+                    })
+                });
+            }
+            Work::Folder(folder) => {
+                let (pairs, output) = (folder.pairs(), folder.output.clone());
+                self.run(id, move |tools, cancel, emit| {
+                    Outcome::Joined(engine::join_folder(tools, &pairs, &output, cancel, emit))
+                });
+            }
+        });
+    }
+
+    fn finish(&self, id: i32, outcome: Outcome) {
+        let mut stopped = false;
+        self.jobs.borrow_mut().retain(|(row, job)| {
+            stopped |= *row == id && job.cancel.is_cancelled();
+            *row != id
+        });
+        let state = self.with_row(id, |row| {
+            let result = take_in(&mut row.item, outcome);
+            match result {
+                // The answer to a lookup came just before the stop.
+                Ok(State::ToChoose) if stopped => State::Stopped,
+                Ok(state) => state,
+                Err(AppError::Cancelled) => State::Stopped,
+                Err(_) if stopped => State::Stopped,
+                Err(e) => {
+                    row.item.fail(&e);
+                    State::Failed
+                }
+            }
+        });
+        // Else the row was removed during a scan.
+        if let Some(state) = state {
+            self.queue.borrow_mut().finish(id, state);
+            if state == State::Stopped {
+                self.with_row(id, |row| row.item.open = true);
+            }
+            self.changed.borrow_mut().insert(id);
+        }
+    }
+
+    /// Show what the worker threads sent.
+    fn drain(&self) {
+        while let Ok(message) = self.inbox.try_recv() {
+            match message {
+                Message::Event(id, event) => {
+                    self.with_row(id, |row| row.item.read(event));
+                    self.changed.borrow_mut().insert(id);
+                }
+                Message::Finished(id, outcome) => self.finish(id, outcome),
+                Message::Update(event) => self.update_progress(event),
+                Message::Updated(result) => self.finish_update(result),
+                Message::Checked(ytdlp, version) => {
+                    let check = self.check.borrow();
+                    // Older news than an update.
+                    if !check.as_ref().is_some_and(|c| c.cancel.is_cancelled()) {
+                        self.use_ytdlp(ytdlp, &version);
+                    }
+                }
+                Message::NeedsRepair(id, path) => {
+                    self.change_files(id, |files| files.needs_repair(&path));
+                }
+            }
+        }
+        self.refresh();
+    }
+
+    // ── What the window shows ───────────────────────────────────────────────
+
+    /// Starts what may start, and shows what has changed. Only the rows that
+    /// did are set, and in place, so that no row loses the keyboard.
+    fn refresh(&self) {
+        self.start_next();
+        for id in self.changed.take() {
+            let mut queue = self.queue.borrow_mut();
+            let Some(position) = queue.position(id) else {
+                continue;
+            };
+            let Some(look) = queue.get_mut(id).map(|row| row.item.look(id, row.state)) else {
+                continue;
+            };
+            drop(queue);
+            if self.model.row_data(position).as_ref() != Some(&look) {
+                self.model.set_row_data(position, look);
+            }
+        }
+        self.show_status();
+    }
+
+    fn show_status(&self) {
+        let queue = self.queue.borrow();
+        let status = queue.summary().unwrap_or_else(|| {
+            let folder = words::name(&self.settings.borrow().folder);
+            format!("Saving to {folder}")
+        });
+        let tools = self.tools.borrow();
+        self.with_app(|app| {
+            app.set_status(status.into());
+            app.set_updating(queue.update() != UpdateState::No);
+            app.set_ytdlp_missing(tools.ytdlp.is_none());
+            app.set_ffmpeg_missing(tools.ffmpeg.is_none());
+        });
+    }
+
+    fn notice(&self, text: &str) {
+        self.with_app(|app| app.set_notice(text.into()));
+    }
+
+    fn change(&self, id: i32, change: impl FnOnce(&mut QueueRow<Item>)) {
+        if self.with_row(id, change).is_some() {
+            self.changed.borrow_mut().insert(id);
+            self.refresh();
+        }
+    }
+
+    fn change_link(&self, id: i32, change: impl FnOnce(&mut Link)) {
+        self.change(id, |row| {
+            if let Work::Link(link) = &mut row.item.work {
+                change(link);
+            }
+        });
+    }
+
+    fn change_files(&self, id: i32, change: impl FnOnce(&mut Files)) {
+        self.change(id, |row| {
+            if let Work::Files(files) = &mut row.item.work {
+                change(files);
+            }
+        });
+    }
+
+    fn with_row<R>(&self, id: i32, f: impl FnOnce(&mut QueueRow<Item>) -> R) -> Option<R> {
+        self.queue.borrow_mut().get_mut(id).map(f)
     }
 
     fn with_app(&self, f: impl FnOnce(&App)) {
@@ -437,28 +782,53 @@ impl Controller {
     }
 }
 
-fn is_cancelled(job: &RefCell<Option<Job>>) -> bool {
-    let job = job.borrow();
-    job.as_ref().is_some_and(|job| job.cancel.is_cancelled())
-}
-
-fn kind(line: &str) -> LineKind {
-    let line = line.to_lowercase();
-    let has = |words: [&str; 3]| words.iter().any(|word| line.contains(word));
-    // "Done: 3 OK, 0 failed" is good news.
-    if has(["error", "failed", "fatal"]) && !line.contains(" 0 failed") {
-        LineKind::Bad
-    } else if has(["done", "complete", "success"]) {
-        LineKind::Good
-    } else {
-        LineKind::Plain
+/// Keeps the result of a thread in the item. Returns the state it leads to.
+fn take_in(item: &mut Item, outcome: Outcome) -> Result<State, AppError> {
+    match outcome {
+        Outcome::Saved(saved) => {
+            item.saved = Some(saved?);
+            Ok(State::Done)
+        }
+        Outcome::Joined(result) => {
+            let BatchResult { ok, failed } = result?;
+            if failed == 0 {
+                return Ok(State::Done);
+            }
+            let count = ok + failed;
+            Err(AppError::Other(format!(
+                "{failed} of {count} could not be joined. The reason is below."
+            )))
+        }
+        Outcome::LookedUp(info) => {
+            let info = info?;
+            if let Work::Link(link) = &mut item.work {
+                link.offer(info);
+            }
+            Ok(State::ToChoose)
+        }
+        Outcome::Scanned(pairs) => {
+            let pairs = pairs?;
+            if pairs.is_empty() {
+                let text = "No video.m4s with an audio.m4s next to it was found in this folder.";
+                return Err(AppError::Other(text.into()));
+            }
+            if let Work::Folder(folder) = &mut item.work {
+                folder.set_pairs(pairs);
+            }
+            Ok(State::ToChoose)
+        }
     }
 }
 
-fn trimmed(text: SharedString) -> String {
-    text.trim().into()
+fn usual(settings: &Settings) -> &'static Usual {
+    let is_it = |usual: &&Usual| usual.key == settings.usual;
+    USUALS.iter().find(is_it).unwrap_or(&USUALS[0])
 }
 
-fn text(path: &Path) -> SharedString {
-    path.to_string_lossy().as_ref().into()
+/// Index in `BROWSERS`.
+fn browser(settings: &Settings) -> Option<usize> {
+    let chosen = &settings.browser;
+    BROWSERS
+        .iter()
+        .position(|name| name.eq_ignore_ascii_case(chosen))
 }

@@ -4,16 +4,20 @@ mod controller;
 mod dialogs;
 #[cfg(test)]
 mod headless;
+mod item;
+mod queue;
 #[cfg(test)]
 mod tests;
+mod words;
 
 slint::include_modules!();
 
 use slint::ComponentHandle;
+use streamstitch::core::reveal::show_file;
 use streamstitch::core::tools::{updates_folder, Tools};
 use streamstitch::engine::{UpdateOptions, YTDLP_RELEASES};
 
-use controller::Controller;
+use controller::{Controller, Setup};
 
 pub fn run() -> Result<(), slint::PlatformError> {
     let window = MainWindow::new()?;
@@ -23,8 +27,15 @@ pub fn run() -> Result<(), slint::PlatformError> {
         releases_url: YTDLP_RELEASES.into(),
         folder,
     });
+    let settings = dirs::config_dir().map(|dir| dir.join("StreamStitch").join("settings.json"));
+    let setup = Setup {
+        tools: Tools::find(),
+        updates,
+        settings_file: settings,
+        show_file,
+    };
     let weak = window.as_weak();
-    let controller = Controller::new(&window, Tools::find(), updates, move || {
+    let controller = Controller::new(&window, setup, move || {
         // Fails only once the event loop has ended, with nothing left to show.
         let _ = weak.upgrade_in_event_loop(|window| window.global::<App>().invoke_drain());
     });

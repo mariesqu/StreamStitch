@@ -6,12 +6,13 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
-use slint::platform::{Platform, PointerEventButton, WindowAdapter, WindowEvent};
+use slint::platform::{Clipboard, Key, Platform, PointerEventButton, WindowAdapter, WindowEvent};
 use slint::{ComponentHandle, LogicalPosition, PhysicalSize, PlatformError};
 use slint::{Rgb8Pixel, SharedPixelBuffer};
 
 thread_local! {
     static WINDOW: RefCell<Option<Rc<MinimalSoftwareWindow>>> = const { RefCell::new(None) };
+    static CLIPBOARD: RefCell<String> = const { RefCell::new(String::new()) };
     static NOW: Cell<Duration> = const { Cell::new(Duration::ZERO) };
 }
 
@@ -27,6 +28,15 @@ impl Platform for Headless {
     fn duration_since_start(&self) -> Duration {
         NOW.get()
     }
+
+    fn clipboard_text(&self, _: Clipboard) -> Option<String> {
+        Some(CLIPBOARD.with_borrow(String::clone))
+    }
+}
+
+/// What the next paste gives. The system's clipboard is left alone.
+pub fn set_clipboard(text: &str) {
+    CLIPBOARD.set(text.into());
 }
 
 /// Call before creating the window. Each test has its own thread, and with it
@@ -50,6 +60,15 @@ pub fn press(component: &impl ComponentHandle, key: impl Into<slint::SharedStrin
     window.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
     window.dispatch_event(WindowEvent::KeyReleased { text });
     settle();
+}
+
+/// Such as Control and V.
+pub fn press_with(component: &impl ComponentHandle, modifier: Key, key: &str) {
+    let text: slint::SharedString = modifier.into();
+    let window = component.window();
+    window.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+    press(component, key);
+    window.dispatch_event(WindowEvent::KeyReleased { text });
 }
 
 pub fn click(component: &impl ComponentHandle, x: f32, y: f32) {

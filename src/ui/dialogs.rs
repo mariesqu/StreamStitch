@@ -1,4 +1,4 @@
-//! The system's file dialogs behind the Browse buttons.
+//! The system's file dialogs.
 
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -15,95 +15,102 @@ const AUDIO: &[&str] = &["m4s", "m4a", "mp3", "aac", "ogg", "wav", "opus"];
 
 pub fn connect(window: &MainWindow, controller: &Rc<Controller>) {
     let app = window.global::<App>();
+    // The number is the row that asks.
+    let on = |action: fn(&MainWindow, &Rc<Controller>, i32)| {
+        let (weak, controller) = (window.as_weak(), Rc::clone(controller));
+        move |id| {
+            if let Some(window) = weak.upgrade() {
+                action(&window, &controller, id);
+            }
+        }
+    };
 
-    let weak = window.as_weak();
-    app.on_browse_download_folder(move || {
-        let Some(window) = weak.upgrade() else { return };
-        ask(&window, dialog(&window).pick_folder(), |app, path| {
-            app.set_download_folder(text(&path));
+    let join_folder = on(|window, controller, _| {
+        ask(controller, dialog(window).pick_folder(), |c, path| {
+            c.add_folder(path);
         });
     });
+    app.on_join_folder(move || join_folder(0));
 
-    let weak = window.as_weak();
-    app.on_browse_cache_folder(move || {
-        let Some(window) = weak.upgrade() else { return };
-        ask(&window, dialog(&window).pick_folder(), |app, path| {
-            app.set_cache_folder(text(&path));
+    let change_folder = on(|window, controller, _| {
+        let picker = in_folder(dialog(window), &controller.folder());
+        ask(controller, picker.pick_folder(), |c, path| {
+            c.set_folder(path);
         });
     });
+    app.on_change_folder(move || change_folder(0));
 
-    let weak = window.as_weak();
-    app.on_browse_batch_output(move || {
-        let Some(window) = weak.upgrade() else { return };
-        ask(&window, dialog(&window).pick_folder(), |app, path| {
-            app.set_batch_output(text(&path));
+    app.on_change_place(on(|window, controller, id| {
+        let mut picker = dialog(window);
+        if let Some(folder) = controller.output(id) {
+            picker = in_folder(picker, &folder);
+        }
+        ask(controller, picker.pick_folder(), move |c, path| {
+            c.set_place(id, path);
         });
-    });
+    }));
 
-    let weak = window.as_weak();
-    let controller = Rc::clone(controller);
-    app.on_browse_video(move || {
-        let Some(window) = weak.upgrade() else { return };
-        let picker = dialog(&window)
+    app.on_change_video(on(|window, controller, id| {
+        let picker = dialog(window)
             .add_filter("Video/M4S", VIDEO)
             .add_filter("All Files", &["*"]);
-        let controller = Rc::clone(&controller);
-        ask(&window, picker.pick_file(), move |_, path| {
-            controller.video_picked(&path);
+        ask(controller, picker.pick_file(), move |c, path| {
+            c.set_video(id, path);
         });
-    });
+    }));
 
-    let weak = window.as_weak();
-    app.on_browse_audio(move || {
-        let Some(window) = weak.upgrade() else { return };
-        let picker = dialog(&window)
+    app.on_change_audio(on(|window, controller, id| {
+        let picker = dialog(window)
             .add_filter("Audio/M4S", AUDIO)
             .add_filter("All Files", &["*"]);
-        ask(&window, picker.pick_file(), |app, path| {
-            app.set_audio_path(text(&path));
+        ask(controller, picker.pick_file(), move |c, path| {
+            c.set_audio(id, path);
         });
-    });
+    }));
 
-    let weak = window.as_weak();
-    app.on_browse_merge_output(move || {
-        let Some(window) = weak.upgrade() else { return };
-        let mut picker = dialog(&window)
+    app.on_change_output(on(|window, controller, id| {
+        let mut picker = dialog(window)
             .add_filter("MP4", &["mp4"])
             .add_filter("MKV", &["mkv"])
             .add_filter("All Files", &["*"]);
-        let current = PathBuf::from(window.global::<App>().get_merge_output().as_str());
-        if let Some(name) = current.file_name() {
-            picker = picker.set_file_name(name.to_string_lossy());
+        if let Some(current) = controller.output(id) {
+            if let Some(name) = current.file_name() {
+                picker = picker.set_file_name(name.to_string_lossy());
+            }
+            if let Some(folder) = current.parent() {
+                picker = in_folder(picker, folder);
+            }
         }
-        if let Some(folder) = current.parent().filter(|folder| folder.is_dir()) {
-            picker = picker.set_directory(folder);
-        }
-        ask(&window, picker.save_file(), |app, path| {
-            app.set_merge_output(text(&path));
+        ask(controller, picker.save_file(), move |c, path| {
+            c.set_output(id, &path);
         });
-    });
+    }));
 }
 
 fn dialog(window: &MainWindow) -> AsyncFileDialog {
     AsyncFileDialog::new().set_parent(&window.window().window_handle())
 }
 
+fn in_folder(dialog: AsyncFileDialog, folder: &Path) -> AsyncFileDialog {
+    if folder.is_dir() {
+        dialog.set_directory(folder)
+    } else {
+        dialog
+    }
+}
+
 /// Wait for the dialog without blocking the window.
 fn ask(
-    window: &MainWindow,
+    controller: &Rc<Controller>,
     dialog: impl Future<Output = Option<FileHandle>> + 'static,
-    then: impl FnOnce(App, PathBuf) + 'static,
+    then: impl FnOnce(&Controller, PathBuf) + 'static,
 ) {
-    let weak = window.as_weak();
+    let weak = Rc::downgrade(controller);
     let waiting = slint::spawn_local(async move {
         let Some(file) = dialog.await else { return };
-        if let Some(window) = weak.upgrade() {
-            then(window.global::<App>(), file.path().to_path_buf());
+        if let Some(controller) = weak.upgrade() {
+            then(&controller, file.path().to_path_buf());
         }
     });
     debug_assert!(waiting.is_ok(), "called from the event loop");
-}
-
-fn text(path: &Path) -> slint::SharedString {
-    path.to_string_lossy().as_ref().into()
 }

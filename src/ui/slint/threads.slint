@@ -1,0 +1,343 @@
+// The two threads of a video and the file they become.
+
+import { Theme } from "theme.slint";
+import { App, Chip, Grid, Row, Thread } from "bridge.slint";
+import { Btn, Pressable, Variant } from "controls.slint";
+
+// Marks a size that is not known: neither empty nor full.
+component Stripes inherits Rectangle {
+    in property <color> paint;
+    clip: true;
+    for i in ceil(root.width / 12px): Rectangle {
+        x: i * 12px;
+        width: 5px;
+        background: root.paint;
+    }
+}
+
+component Stitches inherits Rectangle {
+    clip: true;
+    for i in ceil(root.width / 14px): Rectangle {
+        x: i * 14px;
+        width: 14px;
+        background: mod(i, 2) == 0 ? Theme.video : Theme.audio;
+    }
+}
+
+component Dash inherits Image {
+    source: @image-url("icons/dash.svg");
+    colorize: Theme.edge;
+    horizontal-tiling: repeat;
+    vertical-tiling: repeat;
+    accessible-role: none;
+}
+
+component Dashes inherits Rectangle {
+    Dash { x: 4px; y: 0; width: parent.width - 8px; height: 1px; }
+    Dash { x: 4px; y: parent.height - 1px; width: parent.width - 8px; height: 1px; }
+    Dash { x: 0; y: 4px; width: 1px; height: parent.height - 8px; }
+    Dash { x: parent.width - 1px; y: 4px; width: 1px; height: parent.height - 8px; }
+}
+
+component LinePart inherits Rectangle {
+    in property <Thread> thread;
+    in property <color> paint;
+    height: 6px;
+    border-radius: 3px;
+    background: Theme.line;
+    clip: true;
+    if root.thread.filled > 0: Rectangle {
+        x: 0;
+        width: root.width * min(1, root.thread.filled);
+        border-radius: 3px;
+        background: root.paint;
+    }
+    if root.thread.filled < 0: Stripes { paint: root.paint; }
+}
+
+// Both threads of a closed row in one thin line.
+export component ThinLine inherits Rectangle {
+    in property <Thread> video;
+    in property <Thread> audio;
+    in property <string> label;
+
+    property <length> room: root.width - (root.video.shown && root.audio.shown ? 3px : 0px);
+    property <length> audio-width: root.video.shown ? root.room * 3 / 13 : root.room;
+
+    height: 6px;
+    accessible-role: progress-indicator;
+    accessible-label: root.label;
+
+    if root.video.shown: LinePart {
+        x: 0;
+        width: root.audio.shown ? root.room - root.audio-width : root.room;
+        thread: root.video;
+        paint: Theme.video;
+    }
+    if root.audio.shown: LinePart {
+        x: root.width - self.width;
+        width: root.audio-width;
+        thread: root.audio;
+        paint: Theme.audio;
+    }
+}
+
+component Track inherits Rectangle {
+    in property <Thread> thread;
+    in property <bool> is-audio;
+
+    property <color> paint: root.is-audio ? Theme.audio : Theme.video;
+    property <color> tint: root.is-audio ? Theme.audio-tint : Theme.video-tint;
+
+    min-height: 40px;
+    border-radius: Theme.radius;
+    clip: true;
+    if root.thread.filled > 0: Rectangle {
+        x: 0;
+        width: root.width * min(1, root.thread.filled);
+        background: root.tint;
+        border-top-left-radius: Theme.radius;
+        border-bottom-left-radius: Theme.radius;
+        border-top-right-radius: root.thread.filled < 1 ? 0px : Theme.radius;
+        border-bottom-right-radius: self.border-top-right-radius;
+    }
+    if root.thread.filled < 0: Stripes { paint: root.tint; }
+    Rectangle {
+        border-radius: Theme.radius;
+        border-width: 1px;
+        border-color: root.paint;
+    }
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 10px;
+        Text {
+            text: root.thread.text;
+            color: Theme.text;
+            font-size: Theme.size-body;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+        Text {
+            text: root.thread.end;
+            color: Theme.text;
+            font-size: Theme.size-body;
+            vertical-alignment: center;
+        }
+    }
+}
+
+component FileTrack inherits Rectangle {
+    in property <Thread> file;
+    in property <bool> is-audio;
+    in property <bool> editable;
+    callback change();
+
+    min-height: 42px;
+    border-radius: Theme.radius;
+    border-width: root.file.picked ? 1px : 0px;
+    border-color: root.is-audio ? Theme.audio : Theme.video;
+    background: !root.file.picked ? transparent : root.is-audio ? Theme.audio-tint : Theme.video-tint;
+    if !root.file.picked: Dashes { }
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 10px;
+        Text {
+            text: root.file.text;
+            color: root.file.picked ? Theme.text : Theme.quiet;
+            font-size: Theme.size-body;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+        if root.editable: VerticalLayout {
+            alignment: center;
+            Btn {
+                in-list: true;
+                height: 28px;
+                side: 9px;
+                label: root.file.picked ? "Change" : "Choose…";
+                description: (root.file.picked ? "Change" : "Choose") + (root.is-audio ? " the audio file" : " the video file");
+                clicked => { root.change(); }
+            }
+        }
+    }
+}
+
+// The file that is saved in the end.
+component Output inherits Rectangle {
+    in property <string> text;
+    in property <string> size;
+    in property <bool> ready;
+    in property <bool> editable;
+    callback change();
+
+    min-height: root.editable ? 46px : root.ready ? 42px : 40px;
+    border-radius: Theme.radius;
+    border-width: root.ready ? 1px : 0px;
+    border-color: Theme.edge;
+    background: root.ready ? Theme.window : transparent;
+    clip: true;
+    if root.ready: Stitches {
+        x: 0;
+        y: parent.height - 4px;
+        height: 4px;
+    }
+    if !root.ready: Dashes { }
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        padding-bottom: root.ready ? 4px : 0px;
+        spacing: 10px;
+        Text {
+            text: root.text;
+            color: root.ready ? Theme.text : Theme.quiet;
+            font-size: Theme.size-body;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+        if root.size != "": Text {
+            text: root.size;
+            color: Theme.quiet;
+            font-size: Theme.size-body;
+            vertical-alignment: center;
+        }
+        if root.editable: VerticalLayout {
+            alignment: center;
+            Btn {
+                in-list: true;
+                height: 28px;
+                side: 9px;
+                label: "Change";
+                description: "Change the file to save";
+                clicked => { root.change(); }
+            }
+        }
+    }
+}
+
+component ChipBtn inherits Pressable {
+    in property <Chip> chip;
+    in property <color> paint;
+
+    in-list: true;
+    enabled: root.chip.enabled;
+    accessible-role: radio-button;
+    accessible-label: root.chip.size == "" ? root.chip.label : root.chip.label + ", " + root.chip.size;
+    accessible-enabled: root.enabled;
+    accessible-checkable: true;
+    accessible-checked: root.chip.on;
+    accessible-action-default => { if (root.enabled) { root.clicked(); } }
+
+    height: 32px;
+    width: content.preferred-width;
+    opacity: root.enabled ? 1 : 0.45;
+    border-width: root.chip.on ? 0px : 1px;
+    border-color: Theme.edge;
+    background: root.chip.on ? root.paint : root.hovered ? Theme.sunk : Theme.window;
+
+    content := HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 5px;
+        Text {
+            text: root.chip.label;
+            color: root.chip.on ? Theme.window : Theme.text;
+            font-size: Theme.size-body;
+            font-weight: root.chip.on ? Theme.semibold : 400;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+        if root.chip.size != "": Text {
+            text: root.chip.size;
+            color: root.chip.on ? Theme.window : Theme.quiet;
+            font-size: Theme.size-small;
+            font-weight: root.chip.on ? Theme.semibold : 400;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
+}
+
+component Chips inherits FlexboxLayout {
+    in property <[Chip]> chips;
+    in property <color> paint;
+    callback chosen(index: int);
+    spacing: 6px;
+    accessible-role: radio-group;
+    for chip[index] in root.chips: ChipBtn {
+        chip: chip;
+        paint: root.paint;
+        clicked => { root.chosen(index); }
+    }
+}
+
+component Line inherits HorizontalLayout {
+    in property <string> label;
+    in property <color> paint: Theme.text;
+    spacing: 12px;
+    VerticalLayout {
+        alignment: center;
+        width: 52px;
+        horizontal-stretch: 0;
+        Text {
+            text: root.label;
+            color: root.paint;
+            font-size: Theme.size-body;
+            font-weight: Theme.semibold;
+        }
+    }
+    @children
+}
+
+export component Threads inherits VerticalLayout {
+    in property <Row> item;
+    spacing: 9px;
+
+    if root.item.video.shown: Line {
+        label: "Video";
+        paint: Theme.video;
+        if root.item.grid == Grid.threads: Track { thread: root.item.video; }
+        if root.item.grid == Grid.choose: Chips {
+            accessible-label: "Video quality";
+            chips: root.item.videos;
+            paint: Theme.video;
+            chosen(index) => { App.choose-video(root.item.id, index); }
+        }
+        if root.item.grid == Grid.files: FileTrack {
+            file: root.item.video;
+            editable: root.item.editable;
+            change => { App.change-video(root.item.id); }
+        }
+    }
+    if root.item.audio.shown: Line {
+        label: "Audio";
+        paint: Theme.audio;
+        if root.item.grid == Grid.threads: Track { thread: root.item.audio; is-audio: true; }
+        if root.item.grid == Grid.choose: Chips {
+            accessible-label: "Audio track";
+            chips: root.item.audios;
+            paint: Theme.audio;
+            chosen(index) => { App.choose-audio(root.item.id, index); }
+        }
+        if root.item.grid == Grid.files: FileTrack {
+            file: root.item.audio;
+            is-audio: true;
+            editable: root.item.editable;
+            change => { App.change-audio(root.item.id); }
+        }
+    }
+    Line {
+        label: "Saves";
+        Output {
+            text: root.item.out;
+            size: root.item.out-size;
+            ready: root.item.out-ready;
+            editable: root.item.grid == Grid.files && root.item.editable;
+            change => { App.change-output(root.item.id); }
+        }
+    }
+}

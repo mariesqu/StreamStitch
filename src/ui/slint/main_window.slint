@@ -1,156 +1,70 @@
-import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { App, Tab, LineKind, LogLine } from "bridge.slint";
-import { Btn, Dot, Progress, TabButton, Variant } from "controls.slint";
-import { BatchPanel, DownloadPanel, LogView, MergePanel } from "panels.slint";
+import { App, Chip, Grid, Mark, Pair, Row, Thread, Tone } from "bridge.slint";
+import { Focus, Scroller } from "controls.slint";
+import { Empty, SettingsPanel } from "panels.slint";
+import { RowView } from "row.slint";
+import { StatusBar } from "status_bar.slint";
+import { TopBar } from "top_bar.slint";
 
-export { App, Tab, LineKind, LogLine, Theme }
+export { App, Chip, Grid, Mark, Pair, Row, Theme, Thread, Tone }
 
 export component MainWindow inherits Window {
     title: "StreamStitch";
     icon: @image-url("../../../resources/icons/128x128.png");
-    background: Theme.base;
+    background: Theme.window;
     preferred-width: 800px;
     preferred-height: 700px;
     min-width: 700px;
     min-height: 600px;
+    default-font-size: Theme.size-body;
+
+    // For tests.
+    out property <length> list-position: list.position;
+    out property <length> list-range: list.range;
+
+    function close-settings() {
+        App.settings-open = false;
+        status.focus-settings();
+    }
 
     VerticalLayout {
-        // Header
-        VerticalLayout {
-            padding-top: 16px;
-            padding-bottom: 8px;
-            spacing: 4px;
-            Text {
-                text: "StreamStitch";
-                color: Theme.text;
-                font-size: Theme.size-title;
-                font-weight: 700;
-                horizontal-alignment: center;
-            }
-            Text {
-                text: "Download & merge video+audio streams from 1000+ sites";
-                color: Theme.text-secondary;
-                font-size: Theme.size-body;
-                horizontal-alignment: center;
-            }
-            HorizontalLayout {
-                alignment: center;
-                spacing: 16px;
-                padding-top: 4px;
-                HorizontalLayout {
-                    spacing: 8px;
-                    Dot {
-                        label: App.ytdlp-version == "" ? "yt-dlp" : "yt-dlp " + App.ytdlp-version;
-                        ok: App.ytdlp-found;
-                    }
-                    Btn {
-                        height: 22px;
-                        label: "Update yt-dlp";
-                        font-size: Theme.size-small;
-                        enabled: !App.processing && !App.scanning;
-                        clicked => { App.update-ytdlp(); }
-                    }
-                }
-                Dot { label: "FFmpeg"; ok: App.ffmpeg-found; }
-            }
-        }
-
-        HorizontalLayout {
-            alignment: center;
-            spacing: 4px;
-            padding-top: 8px;
-            padding-bottom: 10px;
-            TabButton {
-                label: "URL Download";
-                selected: App.tab == Tab.download;
-                clicked => { App.tab = Tab.download; }
-            }
-            TabButton {
-                label: "Manual Merge";
-                selected: App.tab == Tab.merge;
-                clicked => { App.tab = Tab.merge; }
-            }
-            TabButton {
-                label: "Batch Merge";
-                selected: App.tab == Tab.batch;
-                clicked => { App.tab = Tab.batch; }
-            }
-        }
-
-        // The panel scrolls when the window is too low for it.
-        scroll := ScrollView {
-            vertical-stretch: 1;
-            content-width: self.visible-width;
-            content-height: max(self.visible-height, panel.preferred-height);
-            panel := VerticalLayout {
-                width: scroll.visible-width;
-                alignment: start;
-                padding-left: 24px;
-                padding-right: 24px;
-                if App.tab == Tab.download: DownloadPanel { }
-                if App.tab == Tab.merge: MergePanel { }
-                if App.tab == Tab.batch: BatchPanel { }
-            }
-        }
-
-        VerticalLayout {
-            padding-left: 24px;
-            padding-right: 24px;
-            padding-top: 8px;
-            padding-bottom: 8px;
-            spacing: 10px;
-            Progress { percent: App.progress; active: App.processing; }
-            HorizontalLayout {
-                alignment: center;
-                spacing: 12px;
-                Btn {
-                    label: App.tab == Tab.download ? "Download & Merge"
-                        : App.tab == Tab.merge ? "Merge Files"
-                        : "Batch Merge";
-                    variant: Variant.primary;
-                    font-size: Theme.size-main;
-                    enabled: !App.processing && !App.scanning;
-                    clicked => { App.start(); }
-                }
-                Btn {
-                    label: "Cancel";
-                    variant: Variant.danger;
-                    font-size: Theme.size-main;
-                    enabled: App.processing;
-                    clicked => { App.cancel(); }
-                }
-            }
-            LogView { height: 140px; }
-        }
-
+        TopBar { }
         Rectangle {
-            height: 28px;
-            background: Theme.surface;
-            Rectangle {
-                y: 0;
-                height: 1px;
-                background: Theme.border;
+            vertical-stretch: 1;
+            clip: true;
+
+            if App.rows.length == 0 && !App.settings-open: Empty { }
+
+            list := Scroller {
+                visible: App.rows.length > 0 && !App.settings-open;
+                content-height: rows.preferred-height;
+
+                property <int> added: App.added;
+                changed added => { self.scroll-to(0px); }
+                property <int> moves: Focus.moves;
+                changed moves => { self.reveal(Focus.top, Focus.height); }
+
+                rows := VerticalLayout {
+                    width: list.width;
+                    alignment: start;
+                    accessible-role: AccessibleRole.list;
+                    accessible-label: "Videos";
+                    for row in App.rows: RowView { item: row; }
+                }
             }
-            Text {
-                x: 16px;
-                width: parent.width - 32px - copy.width;
-                text: App.status;
-                color: Theme.text-secondary;
-                font-size: Theme.size-small;
-                overflow: elide;
-                accessible-role: text;
-                accessible-label: self.text;
+
+            if App.settings-open: SettingsPanel {
+                init => { self.focus(); }
+                closed => { root.close-settings(); }
             }
-            copy := Btn {
-                x: parent.width - self.width - 24px;
-                width: self.preferred-width;
-                height: 22px;
-                visible: App.log.length > 0;
-                enabled: self.visible;
-                label: "Copy log";
-                font-size: Theme.size-small;
-                clicked => { App.copy-log(); }
+        }
+        status := StatusBar {
+            settings-clicked => {
+                if (App.settings-open) {
+                    root.close-settings();
+                } else {
+                    App.settings-open = true;
+                }
             }
         }
     }

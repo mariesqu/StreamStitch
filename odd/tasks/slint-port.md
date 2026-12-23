@@ -100,7 +100,7 @@ pub fn needs_repair(path: &Path) -> bool; // the header has padding
 - [x] T4 (S1, S5): remove Tauri and the web frontend, update the docs. Inline.
 - [x] T5 (S6): the yt-dlp update button. Worker.
 - [x] T6 (S7): the engine of D11, D12, D15, with tests. Worker.
-- [ ] T7 (S7): the window and its queue, D13 to D15, with tests. Worker.
+- [x] T7 (S7): the window and its queue, D13 to D15, with tests. Worker.
 - [ ] T8 (S7): remove what the old window used, update the docs, check the whole. Inline.
 
 ## Log
@@ -124,3 +124,4 @@ pub fn needs_repair(path: &Path) -> bool; // the header has padding
 - L17 (user, on the combined board): "combinated UI looks great, lets implemen tit". Handed off: `04-queue-of-threads.html` is the chosen artboard, 01 to 03 are alternatives. The three choices of L15 are confirmed with it.
 - L18: T6: 72 library tests. With the bundled tools and a local DASH link: lookup, usual pick, chosen 360p with English, audio only, already there, cancel, a 404 and a join with a padded header all behaved. yt-dlp keeps a file with the same name whatever its quality, so a chosen version is named with its height and language. Left: a playlist in which one video fails is reported as failed, although the others were saved; a cancelled download leaves its `.part` files.
 - L19: The native review of the engine (with the update fixes of L16) approved it. Done from its suggestions: a join is made beside its final place and moved there when complete, so a stop or a failure never leaves half a file or loses the old one; sign-in words are matched as whole words; a playlist that fails says how many were saved; Cancel works while Windows retries. The window must not send a separate sound with a video that has its own.
+- L20: T7: 50 window tests. Its pictures were compared with the board in both themes at 800x700 and 700x600. Kept differences: the status line also counts "looking up"; an open finished row has "Remove from the list"; update messages sit in a strip above the status line; an unknown size is shown as stripes; the browser picked in a failed row is for that row only; "Try again" on a folder joins all of it again.

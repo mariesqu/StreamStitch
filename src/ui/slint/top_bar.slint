@@ -1,0 +1,77 @@
+import { Theme } from "theme.slint";
+import { App } from "bridge.slint";
+import { Btn, LineInput, MenuBtn, Select, Variant } from "controls.slint";
+
+export component TopBar inherits VerticalLayout {
+    public function focus-links() {
+        links.focus();
+    }
+
+    HorizontalLayout {
+        padding: Theme.edge-space;
+        padding-top: 14px;
+        padding-bottom: 14px;
+        spacing: 8px;
+        links := LineInput {
+            label: "Video links";
+            placeholder: "Paste one or more links";
+            text <=> App.links;
+            accepted => { App.save(); }
+            edited => { App.links-edited(); }
+        }
+        Select {
+            width: 122px;
+            height: 40px;
+            label: "Usual quality and format";
+            options: App.usuals;
+            index: App.usual;
+            chosen(index) => { App.set-usual(index); }
+        }
+        Btn {
+            height: 40px;
+            variant: Variant.primary;
+            label: "Save";
+            clicked => { App.save(); }
+        }
+        Btn {
+            height: 40px;
+            label: "Choose…";
+            description: "Choose the quality first";
+            clicked => { App.choose(); }
+        }
+        MenuBtn {
+            height: 40px;
+            label: "Join";
+            description: "Join files or a folder";
+            icon: @image-url("icons/folder.svg");
+            commands: ["Two files…", "A bilibili folder…"];
+            chosen(index) => {
+                if (index == 0) {
+                    App.join-files();
+                } else {
+                    App.join-folder();
+                }
+            }
+        }
+    }
+    if App.notice != "": VerticalLayout {
+        padding-left: Theme.edge-space;
+        padding-right: Theme.edge-space;
+        padding-bottom: 12px;
+        Text {
+            text: App.notice;
+            color: Theme.bad;
+            font-size: Theme.size-body;
+            line-height-factor: Theme.line-height;
+            min-width: 0px; // a path may be one long word
+            wrap: word-wrap;
+            accessible-role: text;
+            accessible-label: self.text;
+            accessible-live-region: assertive;
+        }
+    }
+    Rectangle {
+        height: 1px;
+        background: Theme.line;
+    }
+}

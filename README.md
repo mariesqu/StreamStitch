@@ -73,41 +73,39 @@ StreamStitch ships as a single installer — no Python, no command line, no extr
 
 ## How to use it
 
+The window is a list. Everything you save or join is a row in it, with its video and its audio. Click a row to open it. Two rows run at a time, the others wait their turn.
+
 ### Download a video from any website
 
-1. Open StreamStitch — you'll be on the **URL Download** tab by default
-2. Copy a video URL from any supported site (YouTube, bilibili, TikTok, etc.)
-3. Click **Paste** in the app (or paste manually into the URL box)
-4. Pick your preferred **Quality** and **Format**
-5. Click **Browse** to choose where to save the file
-6. Click **Download & Merge** — the video will be saved as a single file
+1. Copy a video URL from any supported site (YouTube, bilibili, TikTok, etc.) and paste it into the box at the top. Several links at once work too.
+2. Pick your usual **quality and format** next to it, such as "1080p, MP4" or "Audio, MP3".
+3. Click **Save**. Or click **Choose…** to see first which qualities and languages the site offers, and their size.
+4. When it is done, click **Show file**.
 
-**For VIP / premium content:** Check the "Use browser cookies" box and pick the browser you're logged in with.
+Videos go to your Downloads folder. **Settings** at the bottom changes that.
+
+**For VIP / premium content:** Open **Settings** and pick the browser you're logged in with. If a video needs it, its row also offers this by itself.
 
 ---
 
-### Merge local video + audio files
+### Join a video and an audio file
 
 Use this when you already have separate video and audio files (common with bilibili `.m4s` downloads).
 
-1. Switch to the **Manual Merge** tab
-2. Browse for your **video file** (.m4s, .mp4, .mkv, .webm, etc.)
-3. Browse for your **audio file** (.m4s, .m4a, .mp3, .aac, etc.)
-4. Choose the **output file** name and location
-5. Leave "Auto-fix M4S headers" checked if you're working with bilibili files
-6. Click **Merge Files**
+1. Click **Join**, then **Two files…**
+2. Choose the **video file** (.m4s, .mp4, .mkv, .webm, etc.) and the **audio file** (.m4s, .m4a, .mp3, .aac, etc.)
+3. Change the name or place of the new file if you like
+4. Click **Join files**
 
 ---
 
-### Batch merge a bilibili download folder
+### Join a whole bilibili download folder
 
-Use this to merge all videos in a bilibili cache folder at once.
+1. Click **Join**, then **A bilibili folder…**, and select your bilibili cache folder
+2. The app finds all video+audio pairs and lists them
+3. Click the **Join** button in that row. The videos go to `merged_output` inside the folder, unless you change it
 
-1. Switch to the **Batch Merge** tab
-2. Click **Browse** to select your bilibili cache folder
-3. Click **Scan** — the app will find all video+audio pairs and list them
-4. Choose an **output folder** for the merged files
-5. Click **Batch Merge** — all pairs are processed in order
+If one video fails, the others go on. Videos with the same title are numbered.
 
 **Where is my bilibili cache?**
 - **Windows:** `C:\Users\YourName\AppData\Local\com.bilibili.app\download`
@@ -117,7 +115,7 @@ Use this to merge all videos in a bilibili cache folder at once.
 
 ### Update yt-dlp
 
-yt-dlp is the part that knows the websites, and it changes more often than StreamStitch. Click **Update yt-dlp** at the top of the window to get its latest version. The next download uses it, with no restart. The version in use is shown next to the button.
+yt-dlp is the part that knows the websites, and it changes more often than StreamStitch. Click **Update** at the bottom of the window to get its latest version. The next download uses it, with no restart. The version in use is shown next to the button. If something is being saved, the update waits for it.
 
 The update comes from [yt-dlp's releases on GitHub](https://github.com/yt-dlp/yt-dlp/releases) and is checked before it is used. If anything goes wrong, or you cancel, the version you had stays in use. FFmpeg is not updated.
 
@@ -146,15 +144,11 @@ Full list: [yt-dlp supported sites](https://github.com/yt-dlp/yt-dlp/blob/master
 
 ### "yt-dlp not found" or "FFmpeg not found"
 
-Both tools are bundled inside the installer and should work automatically. If you see this error, try reinstalling StreamStitch. For yt-dlp, **Update yt-dlp** also installs it. Make sure you downloaded the correct version for your operating system.
+Both tools are bundled inside the installer and should work automatically. If you see this error, try reinstalling StreamStitch. For yt-dlp, **Update** at the bottom of the window also installs it. Make sure you downloaded the correct version for your operating system.
 
 ### Bilibili 1080p shows low quality or fails
 
-Enable the **"Use browser cookies"** option and select the browser where you're logged into bilibili. High-quality downloads (1080p+) require a bilibili account, and the highest quality (1080p60 / 4K) requires a VIP subscription.
-
-### M4S files won't merge
-
-Make sure **"Auto-fix M4S headers"** is checked in the Manual Merge tab. bilibili VIP downloads often have extra padding bytes at the start of the file that need to be stripped before merging.
+Open **Settings** and select the browser where you're logged into bilibili. High-quality downloads (1080p+) require a bilibili account, and the highest quality (1080p60 / 4K) requires a VIP subscription.
 
 ### Windows SmartScreen blocks the installer
 
@@ -170,7 +164,7 @@ This removes the quarantine flag macOS adds to unsigned apps downloaded from the
 
 ### Download is slow or a site stopped working
 
-Websites change, and yt-dlp (the download engine) releases frequent updates to keep up. Click **Update yt-dlp** at the top of the window, then try again. See [Update yt-dlp](#update-yt-dlp).
+Websites change, and yt-dlp (the download engine) releases frequent updates to keep up. Click **Update** at the bottom of the window, then try again. See [Update yt-dlp](#update-yt-dlp).
 
 ---
 

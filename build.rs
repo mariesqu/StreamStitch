@@ -1,7 +1,7 @@
 fn main() {
-    // Every control is drawn by our own components, so no other style's
-    // widgets are needed. Fluent only provides the scroll bars.
-    let config = slint_build::CompilerConfiguration::new().with_style("fluent-dark".into());
+    // Every control is drawn by our own components. The style only says
+    // whether the system is light or dark, which "fluent" alone follows.
+    let config = slint_build::CompilerConfiguration::new().with_style("fluent".into());
     slint_build::compile_with_config("src/ui/slint/main_window.slint", config)
         .expect("slint compilation failed");
 
