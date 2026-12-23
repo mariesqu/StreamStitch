@@ -43,7 +43,7 @@ StreamStitch ships as a single installer — no Python, no command line, no extr
 ### Windows
 
 1. Go to the **[Releases page](https://github.com/mariesqu/StreamStitch/releases/latest)**
-2. Download **`StreamStitch_2.0.0_x64-setup.exe`** (or the `.msi` file)
+2. Download **`StreamStitch_2.0.1_x64-setup.exe`** (or the `.msi` file)
 3. Run the installer — Windows may show a SmartScreen warning (click **"More info" → "Run anyway"**)
 4. Launch StreamStitch from your Start Menu
 
@@ -52,7 +52,7 @@ StreamStitch ships as a single installer — no Python, no command line, no extr
 ### macOS
 
 1. Go to the **[Releases page](https://github.com/mariesqu/StreamStitch/releases/latest)**
-2. Download **`StreamStitch_2.0.0_x64.dmg`** (Intel) or **`StreamStitch_2.0.0_aarch64.dmg`** (Apple Silicon / M1/M2/M3)
+2. Download **`StreamStitch_2.0.1_x64.dmg`** (Intel) or **`StreamStitch_2.0.1_aarch64.dmg`** (Apple Silicon / M1/M2/M3)
 3. Open the `.dmg` and drag StreamStitch to your Applications folder
 4. On first launch, right-click the app → **Open** (macOS Gatekeeper will ask for confirmation the first time)
 
@@ -64,20 +64,20 @@ StreamStitch ships as a single installer — no Python, no command line, no extr
 
 1. Go to the **[Releases page](https://github.com/mariesqu/StreamStitch/releases/latest)**
 2. Download the right package for your distribution:
-   - **Ubuntu / Debian / Mint:** `StreamStitch_2.0.0_amd64.deb`
-   - **Fedora / openSUSE / RHEL 10:** `StreamStitch-2.0.0-1.x86_64.rpm`
-   - **Any distro (AppImage):** `StreamStitch_2.0.0_amd64.AppImage`
+   - **Ubuntu / Debian / Mint:** `StreamStitch_2.0.1_amd64.deb`
+   - **Fedora / openSUSE / RHEL 10:** `StreamStitch-2.0.1-1.x86_64.rpm`
+   - **Any distro (AppImage):** `StreamStitch_2.0.1_amd64.AppImage`
 3. Install it:
    ```bash
    # Debian/Ubuntu
-   sudo apt install ./StreamStitch_2.0.0_amd64.deb
+   sudo apt install ./StreamStitch_2.0.1_amd64.deb
 
    # Fedora
-   sudo dnf install ./StreamStitch-2.0.0-1.x86_64.rpm
+   sudo dnf install ./StreamStitch-2.0.1-1.x86_64.rpm
 
    # AppImage (no install needed — just run it)
-   chmod +x StreamStitch_2.0.0_amd64.AppImage
-   ./StreamStitch_2.0.0_amd64.AppImage
+   chmod +x StreamStitch_2.0.1_amd64.AppImage
+   ./StreamStitch_2.0.1_amd64.AppImage
    ```
 
 ---
