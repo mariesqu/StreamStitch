@@ -17,7 +17,7 @@ pub struct Place {
     unfinished: Arc<Mutex<Option<TempDir>>>,
 }
 
-/// The files that the rows of the list have saved, with their links.
+/// The files that the rows of the list have saved or found, with their links.
 type Files = Arc<Mutex<HashMap<String, String>>>;
 
 impl Place {
@@ -52,7 +52,7 @@ impl Place {
     /// Finds the video of this link if it is there already. `file` is its name
     /// without a number.
     pub(super) fn find(&self, file: &Path, url: &str) -> Option<PathBuf> {
-        let saved = self.saved.lock().unwrap();
+        let mut saved = self.saved.lock().unwrap();
         for number in 1.. {
             let file = numbered(file, number);
             if !file.exists() {
@@ -61,7 +61,11 @@ impl Place {
             match saved.get(&key(&file)) {
                 Some(owner) if owner == url => return Some(file),
                 // From before the app started: it may well be the same video.
-                None if number == 1 => return Some(file),
+                // The next link with this title is another one.
+                None if number == 1 => {
+                    saved.insert(key(&file), url.into());
+                    return Some(file);
+                }
                 _ => {}
             }
         }
@@ -128,7 +132,17 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let file = tmp.path().join("Same.mp4");
         fs::write(&file, "before").unwrap();
-        assert_eq!(Place::default().find(&file, "a"), Some(file));
+        fs::write(tmp.path().join("Same (2).mp4"), "before").unwrap();
+        let list = Place::default();
+        assert_eq!(list.find(&file, "a"), Some(file.clone()));
+        // But not the same as two different ones.
+        assert_eq!(list.beside().find(&file, "b"), None);
+        let made = tmp.path().join("work/Same.mp4");
+        fs::create_dir(tmp.path().join("work")).unwrap();
+        fs::write(&made, "b").unwrap();
+        let put = list.put(&made, tmp.path(), "b").unwrap();
+        assert_eq!(put, tmp.path().join("Same (3).mp4"));
+        assert_eq!(list.find(&file, "a"), Some(file));
     }
 
     #[test]
