@@ -10,9 +10,8 @@ use crate::core::error::AppError;
 use crate::core::m4s::{find_atom_offset, fix_m4s_to_tempfile};
 use crate::core::process::{self, CancelToken, Source};
 use crate::core::tools::Tools;
-use crate::engine::batch::safe_name;
 use crate::engine::save::size_of;
-use crate::engine::{BatchResult, EmitJob, JobEvent, Saved};
+use crate::engine::{EmitJob, FolderResult, JobEvent, Saved};
 
 /// True when the header of the file has padding, as in some bilibili caches.
 pub fn needs_repair(path: &Path) -> bool {
@@ -44,11 +43,11 @@ pub fn join_folder(
     folder: &Path,
     cancel: &CancelToken,
     emit: EmitJob,
-) -> Result<BatchResult, AppError> {
+) -> Result<FolderResult, AppError> {
     let ffmpeg = tools.ffmpeg.as_deref().ok_or(AppError::FfmpegNotFound)?;
     std::fs::create_dir_all(folder)?;
 
-    let mut done = BatchResult { ok: 0, failed: 0 };
+    let mut done = FolderResult { ok: 0, failed: 0 };
     let mut used = HashSet::new();
     for (index, pair) in pairs.iter().enumerate() {
         emit(JobEvent::PairStarted { index });
@@ -69,6 +68,17 @@ pub fn join_folder(
         return Err(AppError::Cancelled);
     }
     Ok(done)
+}
+
+fn safe_name(title: &str) -> String {
+    title
+        .chars()
+        .map(|c| match c {
+            ' ' | '-' | '_' | '.' => c,
+            c if c.is_alphanumeric() => c,
+            _ => '_',
+        })
+        .collect()
 }
 
 fn unused_name(title: &str, used: &mut HashSet<String>) -> String {
@@ -157,7 +167,7 @@ fn repaired_copy(file: &Path, emit: EmitJob) -> Result<Option<NamedTempFile>, Ap
 }
 
 /// Copies both streams into `output`.
-pub(super) fn ffmpeg_arguments(video: &Path, audio: &Path, output: &Path) -> Vec<OsString> {
+fn ffmpeg_arguments(video: &Path, audio: &Path, output: &Path) -> Vec<OsString> {
     let mut args = vec!["-i".into(), video.into(), "-i".into(), audio.into()];
     args.extend(["-c:v", "copy", "-c:a", "copy", "-shortest", "-y"].map(Into::into));
     args.push(output.into());

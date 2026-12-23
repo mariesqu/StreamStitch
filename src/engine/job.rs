@@ -83,6 +83,13 @@ pub struct Saved {
     pub repaired: bool,
 }
 
+/// How many pairs of a folder were joined.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FolderResult {
+    pub ok: u32,
+    pub failed: u32,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct LinkInfo {
     pub title: String,

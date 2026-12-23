@@ -17,7 +17,7 @@ use streamstitch::core::settings::Settings;
 use streamstitch::core::tools::Tools;
 use streamstitch::core::version::Version;
 use streamstitch::engine::{
-    self, BatchResult, EmitJob, Event, JobEvent, LinkInfo, Saved, Update, UpdateOptions,
+    self, EmitJob, Event, FolderResult, JobEvent, LinkInfo, Saved, Update, UpdateOptions,
 };
 
 use super::item::{Files, Folder, Item, Link, Work};
@@ -51,7 +51,7 @@ enum Message {
 
 enum Outcome {
     Saved(Result<Saved, AppError>),
-    Joined(Result<BatchResult, AppError>),
+    Joined(Result<FolderResult, AppError>),
     LookedUp(Result<LinkInfo, AppError>),
     Scanned(Result<Vec<CachePair>, AppError>),
 }
@@ -529,7 +529,6 @@ impl Controller {
             Event::UpdateProgress { percent } => {
                 self.say_update(&format!("Downloading yt-dlp: {percent:.0}%"), false);
             }
-            _ => {}
         }
     }
 
@@ -790,7 +789,7 @@ fn take_in(item: &mut Item, outcome: Outcome) -> Result<State, AppError> {
             Ok(State::Done)
         }
         Outcome::Joined(result) => {
-            let BatchResult { ok, failed } = result?;
+            let FolderResult { ok, failed } = result?;
             if failed == 0 {
                 return Ok(State::Done);
             }

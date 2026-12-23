@@ -121,24 +121,64 @@ fn save_args(options: &SaveOptions, ffmpeg: Option<PathBuf>) -> Vec<String> {
 // ---- save ----
 
 #[test]
-fn the_usual_pick_has_the_arguments_of_a_download() {
-    for (container, height, quality, format) in [
-        (Container::Mp4, None, "best", "mp4"),
-        (Container::Mkv, Some(1080), "1080", "mkv"),
-        (Container::Mp3, None, "best", "mp3"),
-    ] {
-        let ffmpeg = Some(PathBuf::from("/app/bin/ffmpeg"));
-        let mut new = save_options(container, usual(height));
-        let mut old = options(quality, format);
-        assert_eq!(
-            save_args(&new, ffmpeg.clone()),
-            download_args(&old, ffmpeg.clone())
-        );
-        new.cookie_browser = Some("firefox".into());
-        old.cookie_browser = new.cookie_browser.clone();
-        new.url = "-U".into();
-        assert_eq!(save_args(&new, None), download_args(&old, None));
-    }
+fn the_usual_pick_asks_for_the_best_up_to_a_height() {
+    let args = |container, height| save_args(&save_options(container, usual(height)), None);
+    assert_eq!(
+        args(Container::Mp4, None),
+        ["-f", "bv*+ba/b", "--merge-output-format", "mp4"]
+    );
+    let limited = "bv*[height<=1080]+ba/b[height<=1080]";
+    assert_eq!(
+        args(Container::Mkv, Some(1080)),
+        ["-f", limited, "--merge-output-format", "mkv"]
+    );
+    let mp3 = ["-x", "--audio-format", "mp3"];
+    assert_eq!(args(Container::Mp3, None), mp3);
+
+    let mut options = save_options(Container::Mp3, usual(None));
+    options.cookie_browser = Some("firefox".into());
+    // Not read as an option: see the `--` in `save_args`.
+    options.url = "-U".into();
+    assert_eq!(
+        save_args(&options, None)[3..],
+        ["--cookies-from-browser", "firefox"]
+    );
+}
+
+#[test]
+fn only_a_bundled_ffmpeg_is_given_to_ytdlp() {
+    let options = save_options(Container::Mp3, usual(None));
+    assert_eq!(
+        save_args(&options, Some("/app/bin/ffmpeg".into()))[3..],
+        ["--ffmpeg-location", "/app/bin/ffmpeg"]
+    );
+    // Found in PATH.
+    assert_eq!(save_args(&options, Some("ffmpeg".into())).len(), 3);
+}
+
+#[test]
+fn every_line_is_logged_whatever_its_end_or_encoding() {
+    let (_tmp, _, events) =
+        save_with(r"printf 'windows line\r\n'; printf 'caf\351 ok\n'; printf 'last'");
+    assert_eq!(
+        events.logs()[1..],
+        ["windows line", "caf\u{fffd} ok", "last"]
+    );
+}
+
+#[test]
+fn children_get_no_input() {
+    let (_tmp, _, events) = save_with("cat; echo end");
+    assert_eq!(events.logs()[1..], ["end"]);
+}
+
+#[test]
+fn a_failure_without_a_reason_gives_the_exit_code() {
+    let (_tmp, result, _) = save_with("exit 7");
+    assert_eq!(
+        result.unwrap_err().to_string(),
+        "Process failed with exit code 7: yt-dlp exited with an error"
+    );
 }
 
 #[test]
@@ -708,7 +748,7 @@ fn a_folder_goes_on_after_a_failure() {
     let emit = |e| events.push(e);
     let result = join_folder(&ffmpeg(tool), &pairs, tmp.path(), &cancel, &emit).unwrap();
 
-    assert_eq!(result, BatchResult { ok: 1, failed: 1 });
+    assert_eq!(result, FolderResult { ok: 1, failed: 1 });
     assert_eq!(
         events.without_logs(),
         [
@@ -775,6 +815,58 @@ fn a_job_without_its_tool_starts_nothing() {
     let err = join_folder(&none, &[], out, &cancel, &emit).unwrap_err();
     assert!(matches!(err, AppError::FfmpegNotFound));
     assert_eq!(events.all(), []);
+
+    // Removed after the app found it.
+    let gone = ytdlp("/nowhere/yt-dlp".into());
+    let err = save(&gone, &options, &cancel, &emit).unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "'/nowhere/yt-dlp' not found. Make sure it is installed."
+    );
+}
+
+#[test]
+fn a_cancelled_token_starts_nothing() {
+    let (_tmp, tool) = setup("yt-dlp", RECORD_ARGS);
+    let cancel = CancelToken::default();
+    cancel.clone().cancel();
+    let options = save_options(Container::Mp4, usual(None));
+    let result = save(&ytdlp(tool.clone()), &options, &cancel, &|_| ());
+    assert!(matches!(result, Err(AppError::Cancelled)));
+    assert!(!beside(&tool, "args").exists());
+}
+
+#[test]
+fn a_process_that_keeps_the_output_open_is_not_waited_for() {
+    let options = save_options(Container::Mp4, usual(None));
+
+    let (_tmp, tool) = setup("yt-dlp", ESCAPED_CHILD);
+    let cancel = CancelToken::default();
+    let start = Instant::now();
+    let result = save(&ytdlp(tool.clone()), &options, &cancel, &|event| {
+        if event == JobEvent::Log("started".into()) {
+            cancel.cancel();
+        }
+    });
+    assert!(matches!(result, Err(AppError::Cancelled)));
+    assert!(start.elapsed() < Duration::from_secs(10));
+    let pid = child_pid(&tool);
+    assert!(is_alive(pid), "the test needs a child that survives");
+    unsafe { libc::kill(pid, libc::SIGKILL) };
+
+    // The same at a normal end.
+    let (_tmp, tool) = setup("yt-dlp", r#"sleep 60 & echo $! > "$0.pid"; echo bye"#);
+    let events = Jobs::default();
+    let start = Instant::now();
+    let _ = save(
+        &ytdlp(tool.clone()),
+        &options,
+        &CancelToken::default(),
+        &|e| events.push(e),
+    );
+    assert!(start.elapsed() < Duration::from_secs(10));
+    assert_eq!(events.logs()[1..], ["bye"]);
+    unsafe { libc::kill(child_pid(&tool), libc::SIGKILL) };
 }
 
 /// Runs a job that starts `SLEEPING_CHILD`, and cancels it when it prints.
