@@ -1,6 +1,6 @@
 use std::ffi::OsString;
 use std::io::{self, BufRead, BufReader, Read};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
@@ -67,7 +67,15 @@ pub(crate) fn run_within(
         return Err(AppError::Cancelled);
     }
 
+    // Before the child, so that it is deleted after its end.
+    let scratch = Scratch::new();
     let mut command = Command::new(program);
+    if let Some(folder) = &scratch.0 {
+        // The first is for Unix, the others are for Windows.
+        for name in ["TMPDIR", "TMP", "TEMP"] {
+            command.env(name, folder);
+        }
+    }
     command
         .args(args)
         .stdin(Stdio::null())
@@ -153,6 +161,31 @@ fn read_lines(pipe: impl Read + Send + 'static, source: Source, sender: Sender<(
     });
 }
 
+/// A folder for the temporary files of one program. yt-dlp unpacks itself into
+/// 70 MB of them each time, and cannot delete them when it is killed.
+struct Scratch(Option<PathBuf>);
+
+impl Scratch {
+    /// Without one, the program uses the folder of the system.
+    fn new() -> Self {
+        let folder = tempfile::Builder::new().prefix("streamstitch-").tempdir();
+        Self(folder.ok().map(|folder| folder.keep()))
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let Some(folder) = &self.0 else { return };
+        // Windows keeps the files of a program for a moment after its end.
+        for _ in 0..60 {
+            match std::fs::remove_dir_all(folder) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => thread::sleep(POLL),
+                _ => return,
+            }
+        }
+    }
+}
+
 fn kill_tree(child: &mut Child) {
     #[cfg(unix)]
     // SAFETY: a plain system call. The child leads its own process group.
@@ -172,4 +205,63 @@ fn kill_tree(child: &mut Child) {
     }
     let _ = child.kill();
     let _ = child.wait();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Unpacks something as yt-dlp does, says where, and then runs `last`.
+    fn unpack(last: &str) -> (&'static str, [OsString; 2]) {
+        if cfg!(windows) {
+            // From inside the folder, which Windows then does not delete.
+            let start = r"mkdir %TMP%\_MEI1& cd /d %TMP%\_MEI1& echo %TMP%& echo %TEMP%";
+            ("cmd.exe", ["/C".into(), format!("{start}& {last}").into()])
+        } else {
+            let start = r#"mkdir "$TMPDIR/_MEI1"; cd "$TMPDIR/_MEI1"; echo "$TMPDIR"; echo "$TMP""#;
+            ("/bin/sh", ["-c".into(), format!("{start}; {last}").into()])
+        }
+    }
+
+    /// Returns the result, and the folders that the program was told to use.
+    fn run_unpacked(last: &str, stop: bool) -> (Result<i32, AppError>, Vec<PathBuf>) {
+        let (program, args) = unpack(last);
+        let cancel = CancelToken::default();
+        let mut folders: Vec<PathBuf> = Vec::new();
+        let result = run(Path::new(program), &args, &cancel, &mut |_, line| {
+            let folder = PathBuf::from(line.trim());
+            assert!(folder.join("_MEI1").is_dir(), "{line}");
+            folders.push(folder);
+            if stop && folders.len() == 2 {
+                cancel.cancel();
+            }
+        });
+        (result, folders)
+    }
+
+    #[test]
+    fn a_program_leaves_nothing_behind() {
+        let (result, folders) = run_unpacked("exit 3", false);
+        assert_eq!(result.unwrap(), 3);
+        assert_eq!(folders.len(), 2);
+        assert_eq!(folders[0], folders[1]);
+        assert_ne!(folders[0], std::env::temp_dir());
+        assert!(!folders[0].exists());
+    }
+
+    #[test]
+    fn a_program_that_is_stopped_leaves_nothing_behind() {
+        let wait = if cfg!(windows) {
+            "ping -n 60 127.0.0.1 >nul"
+        } else {
+            "sleep 60"
+        };
+        let start = Instant::now();
+        let (result, folders) = run_unpacked(wait, true);
+        assert!(matches!(result, Err(AppError::Cancelled)));
+        assert!(start.elapsed() < Duration::from_secs(20));
+        assert!(!folders[0].exists());
+        // Another run gets another folder.
+        assert_ne!(run_unpacked("exit 0", false).1[0], folders[0]);
+    }
 }
