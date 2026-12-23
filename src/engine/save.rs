@@ -39,16 +39,14 @@ pub fn save(
 
     emit(JobEvent::Log(format!("Downloading from: {}", options.url)));
 
-    let mut number = 1;
-    let result = loop {
-        let args = arguments(tools, options, &unfinished, number)?;
-        match attempt(ytdlp, &args, options, place, number, cancel, emit) {
-            Ok(Attempt::Taken(free)) => number = free,
-            Ok(Attempt::Saved(saved)) => break Ok(saved),
-            Err(error) => break Err(error),
-        }
+    let try_as = |is_playlist| {
+        let args = arguments(tools, options, &unfinished, is_playlist)?;
+        attempt(ytdlp, &args, options, place, is_playlist, cancel, emit)
     };
-    place.release(&options.url, result.is_ok());
+    let result = match try_as(false) {
+        Ok(None) => try_as(true).map(|saved| saved.unwrap_or_default()),
+        result => result.map(|saved| saved.unwrap_or_default()),
+    };
     match result {
         Ok(saved) => {
             tell_other_format(options, &saved, emit);
@@ -89,47 +87,50 @@ fn needs_ffmpeg(options: &SaveOptions) -> bool {
     joins || options.container == Container::Mp3
 }
 
-enum Attempt {
-    Saved(Saved),
-    /// The name belongs to another link. This number is free.
-    Taken(u32),
+/// What stops yt-dlp before its end.
+enum Stop {
+    /// The video is there already.
+    There(PathBuf),
+    Playlist,
 }
 
+/// `None` when the link is a playlist and should be tried as one.
 fn attempt(
     ytdlp: &Path,
     args: &[OsString],
     options: &SaveOptions,
     place: &Place,
-    number: u32,
+    is_playlist: bool,
     cancel: &CancelToken,
     emit: EmitJob,
-) -> Result<Attempt, AppError> {
+) -> Result<Option<Saved>, AppError> {
     let mut output = Output::default();
     let mut errors = Errors::default();
-    let mut taken = None;
+    let mut stop = None;
     let this_attempt = cancel.part();
     let result = process::run(ytdlp, args, &this_attempt, &mut |source, line| {
-        if taken.is_some() {
+        if stop.is_some() {
             return;
         }
         if source == Source::Stderr {
             errors.read(&line);
         } else if line.starts_with(FOR_APP) {
-            if let Some(event) = output.read_for_app(&line) {
-                emit(event);
-            }
-            if let Some(file) = output.single_file.take().filter(|_| number == 1) {
-                let has = |option: &str| args.iter().any(|arg| arg == option);
-                let file = match (has("-x"), has("--remux-video")) {
-                    (true, _) => file.with_extension("mp3"),
-                    (_, true) => file.with_extension("mkv"),
-                    _ => file,
+            let event = output.read_for_app(&line);
+            if let Some(name) = output.name.take().filter(|_| !is_playlist) {
+                stop = match name {
+                    None => Some(Stop::Playlist),
+                    Some(name) => {
+                        let file = options.folder.join(converted(name, args));
+                        place.find(&file, &options.url).map(Stop::There)
+                    }
                 };
-                let free = place.claim(&file, &options.url);
-                if free != 1 {
-                    taken = Some(free);
+                if stop.is_some() {
                     this_attempt.cancel();
                 }
+            }
+            // A playlist starts again, and says its first title again.
+            if let Some(event) = event.filter(|_| !matches!(stop, Some(Stop::Playlist))) {
+                emit(event);
             }
             return;
         } else {
@@ -140,10 +141,18 @@ fn attempt(
     if cancel.is_cancelled() {
         return Err(AppError::Cancelled);
     }
-    if let Some(free) = taken {
-        let text = format!("Another video has this name. This one gets the number {free}.");
-        emit(JobEvent::Log(text));
-        return Ok(Attempt::Taken(free));
+    match stop {
+        Some(Stop::Playlist) => return Ok(None),
+        Some(Stop::There(path)) => {
+            return Ok(Some(Saved {
+                size: size_of(&path),
+                path,
+                files: 1,
+                already_there: true,
+                repaired: false,
+            }))
+        }
+        None => {}
     }
     errors.into_result(result?).map_err(|error| match error {
         // One video of a playlist failed.
@@ -156,14 +165,28 @@ fn attempt(
         }
         error => error,
     })?;
-    output.saved().map(Attempt::Saved)
+    let mut saved = output.saved()?;
+    if !is_playlist {
+        saved.path = place.put(&saved.path, &options.folder, &options.url)?;
+    }
+    Ok(Some(saved))
+}
+
+/// The name after the conversion that the arguments ask for.
+fn converted(name: PathBuf, args: &[OsString]) -> PathBuf {
+    let has = |option: &str| args.iter().any(|arg| arg == option);
+    match (has("-x"), has("--remux-video")) {
+        (true, _) => name.with_extension("mp3"),
+        (_, true) => name.with_extension("mkv"),
+        _ => name,
+    }
 }
 
 fn arguments(
     tools: &Tools,
     options: &SaveOptions,
     unfinished: &str,
-    number: u32,
+    is_playlist: bool,
 ) -> Result<Vec<OsString>, AppError> {
     let mut folder = options.folder.to_string_lossy().into_owned();
     if cfg!(windows) {
@@ -171,19 +194,23 @@ fn arguments(
         folder = folder.replace('%', "%%").replace('$', "$$");
     }
     let mut args = Vec::new();
-    add(&mut args, &["-P", &format!("home:{folder}")]);
-    add(&mut args, &["-P", &format!("temp:{unfinished}")]);
-    // yt-dlp keeps a file that has the same name, whatever its quality. So a
-    // version that was chosen gets a name of its own.
+    if is_playlist {
+        // yt-dlp skips the videos that are there. `-w` is for one that comes
+        // while this one is downloaded.
+        add(&mut args, &["-P", &format!("home:{folder}")]);
+        add(&mut args, &["-P", &format!("temp:{unfinished}"), "-w"]);
+    } else {
+        // Not to its final place: see `Place::put`.
+        add(&mut args, &["-P", &format!("home:{folder}/{unfinished}")]);
+    }
+    // A version that was chosen has a name of its own. Else 360p after 720p
+    // finds the file of 720p, and keeps it.
     let version = match options.pick {
         Pick::Usual { .. } => "",
         Pick::Chosen { .. } => "%(height& {}p|)s%(language& {}|)s",
     };
-    let number = match number {
-        1 => String::new(),
-        number => format!(" ({number})"),
-    };
-    let name = format!("%(title)s{version}{number}.%(ext)s");
+    // Some sites have a whole text as the title. A name has at most 255 bytes.
+    let name = format!("%(title).180B{version}.%(ext)s");
     add(&mut args, &["-o", &name]);
 
     let format = match options.container {
@@ -234,8 +261,8 @@ struct Output {
     files: Vec<PathBuf>,
     /// Something was downloaded for the current title.
     streamed: bool,
-    /// Where it will be, unless the link is a playlist.
-    single_file: Option<PathBuf>,
+    /// The name that the file will have, or `None` for a playlist.
+    name: Option<Option<PathBuf>>,
 }
 
 impl Output {
@@ -252,9 +279,13 @@ impl Output {
         match kind {
             "title" => {
                 self.streamed = false;
-                if data["playlist_count"].is_null() {
-                    self.single_file = text(&data["filename"]).map(PathBuf::from);
-                }
+                let is_single = data["playlist_count"].is_null();
+                let name = Path::new(data["filename"].as_str().unwrap_or_default()).file_name();
+                self.name = if is_single {
+                    name.map(|name| Some(name.into()))
+                } else {
+                    Some(None)
+                };
                 Some(JobEvent::Title {
                     title: text(&data["title"])?,
                     height: number(&data["height"]).map(|height| height as u32),

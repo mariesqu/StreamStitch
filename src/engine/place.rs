@@ -11,17 +11,20 @@ use tempfile::TempDir;
 /// Belongs to one row and is used for each of its tries. Clones share it.
 #[derive(Clone, Default)]
 pub struct Place {
-    names: Names,
-    /// Where the unfinished files are. A new try goes on with them. Deleted
-    /// with the last clone.
+    saved: Files,
+    /// Where the row downloads to. A new try goes on with what is there.
+    /// Deleted with the last clone.
     unfinished: Arc<Mutex<Option<TempDir>>>,
 }
+
+/// The files that the rows of the list have saved, with their links.
+type Files = Arc<Mutex<HashMap<String, String>>>;
 
 impl Place {
     /// For another row of the same list.
     pub fn beside(&self) -> Self {
         Self {
-            names: self.names.clone(),
+            saved: self.saved.clone(),
             unfinished: Arc::default(),
         }
     }
@@ -46,46 +49,36 @@ impl Place {
         Ok(name.unwrap_or_default().to_string_lossy().into_owned())
     }
 
-    /// Gives the file to this link. Returns 1, or the number that its name
-    /// needs because it belongs to another link.
-    pub(super) fn claim(&self, file: &Path, url: &str) -> u32 {
-        let mut names = self.names.0.lock().unwrap();
-        let is_free = |number: &u32| {
-            let file = numbered(file, *number);
-            match names.get(&key(&file)) {
-                Some(owner) if owner.url == url => true,
-                Some(owner) if owner.running || file.exists() => false,
-                // One that was there before the app started may well be the
-                // same video, and yt-dlp then keeps it.
-                _ => *number == 1 || !file.exists(),
+    /// Finds the video of this link if it is there already. `file` is its name
+    /// without a number.
+    pub(super) fn find(&self, file: &Path, url: &str) -> Option<PathBuf> {
+        let saved = self.saved.lock().unwrap();
+        for number in 1.. {
+            let file = numbered(file, number);
+            if !file.exists() {
+                return None;
             }
-        };
-        let number = (1..).find(is_free).unwrap_or(1);
-        let owner = Owner {
-            url: url.into(),
-            running: true,
-        };
-        names.insert(key(&numbered(file, number)), owner);
-        number
-    }
-
-    /// The link does not run any more.
-    pub(super) fn release(&self, url: &str, saved: bool) {
-        let mut names = self.names.0.lock().unwrap();
-        names.retain(|_, owner| owner.url != url || !owner.running || saved);
-        for owner in names.values_mut().filter(|owner| owner.url == url) {
-            owner.running = false;
+            match saved.get(&key(&file)) {
+                Some(owner) if owner == url => return Some(file),
+                // From before the app started: it may well be the same video.
+                None if number == 1 => return Some(file),
+                _ => {}
+            }
         }
+        None
     }
-}
 
-/// Which link each file belongs to.
-#[derive(Clone, Default)]
-struct Names(Arc<Mutex<HashMap<String, Owner>>>);
-
-struct Owner {
-    url: String,
-    running: bool,
+    /// Moves a finished file into `folder`, and never over another one.
+    pub(super) fn put(&self, made: &Path, folder: &Path, url: &str) -> io::Result<PathBuf> {
+        // Held until the file is there, so that no other row takes the name.
+        let mut saved = self.saved.lock().unwrap();
+        let file = folder.join(made.file_name().unwrap_or_default());
+        let free = (1..).map(|number| numbered(&file, number));
+        let file = free.into_iter().find(|file| !file.exists()).unwrap_or(file);
+        std::fs::rename(made, &file)?;
+        saved.insert(key(&file), url.into());
+        Ok(file)
+    }
 }
 
 /// Windows and macOS do not tell `a` from `A`.
@@ -105,39 +98,37 @@ fn numbered(file: &Path, number: u32) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     #[test]
-    fn a_name_belongs_to_one_link() {
+    fn a_file_never_replaces_another() {
         let tmp = tempfile::tempdir().unwrap();
         let file = tmp.path().join("Same.mp4");
-        let a = Place::default();
-        let b = a.beside();
-        assert_eq!(a.claim(&file, "a"), 1);
-        assert_eq!(b.claim(&tmp.path().join("same.MP4"), "b"), 2);
-        // Tried again.
-        a.release("a", false);
-        assert_eq!(a.claim(&file, "a"), 1);
-
-        std::fs::write(&file, "a").unwrap();
-        a.release("a", true);
-        assert_eq!(b.claim(&file, "c"), 3);
-        // The same link again finds its own file.
-        assert_eq!(a.beside().claim(&file, "a"), 1);
-        a.release("a", true);
-        // The person deleted it.
-        std::fs::remove_file(&file).unwrap();
-        assert_eq!(b.claim(&file, "d"), 1);
+        let first = Place::default();
+        for (url, name) in [
+            ("a", "Same.mp4"),
+            ("b", "Same (2).mp4"),
+            ("c", "Same (3).mp4"),
+        ] {
+            let place = first.beside();
+            assert_eq!(place.find(&file, url), None);
+            let work = tmp.path().join(place.unfinished_in(tmp.path()).unwrap());
+            fs::write(work.join("Same.mp4"), url).unwrap();
+            let put = place.put(&work.join("Same.mp4"), tmp.path(), url).unwrap();
+            assert_eq!(put, tmp.path().join(name));
+            assert_eq!(fs::read_to_string(&put).unwrap(), url);
+            // The same link finds its own.
+            assert_eq!(first.find(&file, url), Some(put));
+        }
+        assert_eq!(fs::read_to_string(&file).unwrap(), "a");
     }
 
     #[test]
     fn a_file_from_before_may_be_the_same_video() {
         let tmp = tempfile::tempdir().unwrap();
         let file = tmp.path().join("Same.mp4");
-        std::fs::write(&file, "before").unwrap();
-        std::fs::write(tmp.path().join("Same (2).mp4"), "before").unwrap();
-        let place = Place::default();
-        assert_eq!(place.claim(&file, "a"), 1);
-        assert_eq!(place.claim(&file, "b"), 3);
+        fs::write(&file, "before").unwrap();
+        assert_eq!(Place::default().find(&file, "a"), Some(file));
     }
 
     #[test]
@@ -149,6 +140,6 @@ mod tests {
         assert_eq!(place.clone().unfinished_in(tmp.path()).unwrap(), name);
         assert_ne!(place.beside().unfinished_in(tmp.path()).unwrap(), name);
         drop(place);
-        assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 0);
+        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 0);
     }
 }

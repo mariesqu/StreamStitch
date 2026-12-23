@@ -69,18 +69,17 @@ fn chosen(video: Option<&str>, audio: Option<&str>) -> Pick {
 }
 
 /// Runs `save` with a yt-dlp that prints `output`. `DIR` in it is the folder
-/// of the script.
+/// of the script, where `out` is the one to save in.
 fn save_with(output: &str) -> (TempDir, Result<Saved, AppError>, Jobs) {
     let tmp = tempfile::tempdir().unwrap();
     let body = output.replace("DIR", tmp.path().to_str().unwrap());
     let tool = script(tmp.path(), "yt-dlp", &body);
     let events = Jobs::default();
-    let result = save(
-        &ytdlp(tool),
-        &save_options(Container::Mp4, usual(None)),
-        &CancelToken::default(),
-        &|e| events.push(e),
-    );
+    let mut options = save_options(Container::Mp4, usual(None));
+    options.folder = tmp.path().join("out");
+    let result = save(&ytdlp(tool), &options, &CancelToken::default(), &|e| {
+        events.push(e)
+    });
     (tmp, result, events)
 }
 
@@ -97,15 +96,14 @@ fn save_args(options: &SaveOptions, ffmpeg: Option<PathBuf>) -> Vec<String> {
     save(&tools, options, &CancelToken::default(), &|_| ()).unwrap_err();
 
     let args = args_of(&tool);
-    // Else 360p after 720p finds the file of 720p, and keeps it.
     let name = match options.pick {
-        Pick::Usual { .. } => "%(title)s.%(ext)s",
-        Pick::Chosen { .. } => "%(title)s%(height& {}p|)s%(language& {}|)s.%(ext)s",
+        Pick::Usual { .. } => "%(title).180B.%(ext)s",
+        Pick::Chosen { .. } => "%(title).180B%(height& {}p|)s%(language& {}|)s.%(ext)s",
     };
-    let home = format!("home:{}", options.folder.display());
-    assert_eq!(args[..3], ["-P", &home, "-P"]);
-    assert!(args[3].starts_with("temp:.streamstitch-"));
-    assert_eq!(args[4..6], ["-o", name]);
+    let home = format!("home:{}/.streamstitch-", options.folder.display());
+    assert_eq!(args[0], "-P");
+    assert!(args[1].starts_with(&home), "{}", args[1]);
+    assert_eq!(args[2..4], ["-o", name]);
     let tail = [
         "--no-simulate",
         "--no-quiet",
@@ -128,7 +126,7 @@ fn save_args(options: &SaveOptions, ffmpeg: Option<PathBuf>) -> Vec<String> {
     ];
     let middle = args.len() - tail.len();
     assert_eq!(args[middle..], tail);
-    args[6..middle].to_vec()
+    args[4..middle].to_vec()
 }
 
 // ---- save ----
@@ -244,59 +242,81 @@ fn nothing_chosen_is_an_error() {
     assert!(!beside(&tool, "args").exists());
 }
 
-/// Saves "Same" as its arguments say, once there is a file `go`. Two at once
-/// with the same unfinished file leave a mark.
+/// Saves "Same" as its arguments say. The link `slow` waits for a file `go`.
 const SAME: &str = r#"dir=$(dirname "$0"); for url; do :; done
-home=${2#home:}; name=$(echo "$6" | sed 's/%(title)s/Same/; s/%(ext)s/mp4/')
-part="$home/${4#temp:}/$name.part"
-echo "[streamstitch:title] {\"title\": \"Same\", \"filename\": \"$home/$name\"}"
-[ -e "$part" ] && touch "$dir/clash"
-echo "$url" > "$part"; echo "$url $name" >> "$dir/started"
-while [ ! -e "$dir/go" ]; do sleep 0.02; done
-mv "$part" "$home/$name"
-echo "[streamstitch:file] \"$home/$name\"""#;
+file="${2#home:}/Same.mp4"
+echo "[streamstitch:title] {\"title\": \"Same\", \"filename\": \"$file\"}"
+echo "$url" >> "$dir/started"
+echo "$url" > "$file.part"
+while [ "$url" = slow ] && [ ! -e "$dir/go" ]; do sleep 0.02; done
+mv "$file.part" "$file"
+echo "[streamstitch:file] \"$file\"""#;
 
 #[test]
-fn two_videos_with_one_title_are_two_files() {
+fn videos_with_one_title_never_share_a_file() {
     let (tmp, tool) = setup("yt-dlp", SAME);
     let out = tmp.path().join("out");
-    let first = Place::default();
-    let save = |url: &str, place: &Place| {
+    let list = Place::default();
+    let save = |url: &str| {
         let mut options = save_options(Container::Mp4, usual(None));
         (options.url, options.folder) = (url.into(), out.clone());
-        let cancel = CancelToken::default();
-        crate::engine::save(&ytdlp(tool.clone()), &options, place, &cancel, &|_| ())
+        let (cancel, place) = (CancelToken::default(), list.beside());
+        crate::engine::save(&ytdlp(tool.clone()), &options, &place, &cancel, &|_| ()).unwrap()
     };
-    let wait_for = |line: &str| {
+    let read = |name: &str| fs::read_to_string(out.join(name)).unwrap();
+    std::thread::scope(|scope| {
+        let slow = scope.spawn(|| save("slow"));
         let start = Instant::now();
-        let file = tmp.path().join("started");
-        while !fs::read_to_string(&file).unwrap_or_default().contains(line) {
-            assert!(start.elapsed() < Duration::from_secs(10), "no {line}");
+        while !tmp.path().join("started").exists() {
+            assert!(start.elapsed() < Duration::from_secs(10));
             std::thread::sleep(Duration::from_millis(10));
         }
-    };
-    std::thread::scope(|scope| {
-        let a = scope.spawn(|| save("one", &first));
-        wait_for("one Same.mp4");
-        let b = scope.spawn(|| save("two", &first.beside()));
-        // It was started again with another name.
-        wait_for("two Same (2).mp4");
+        // These end at once, while the first one still runs.
+        let fast: Vec<_> = ["a", "b", "c"]
+            .map(|url| (url, scope.spawn(move || save(url))))
+            .into_iter()
+            .map(|(url, thread)| (url, thread.join().unwrap()))
+            .collect();
         fs::write(tmp.path().join("go"), "").unwrap();
-        assert_eq!(a.join().unwrap().unwrap().path, out.join("Same.mp4"));
-        assert_eq!(b.join().unwrap().unwrap().path, out.join("Same (2).mp4"));
+        let slow = slow.join().unwrap();
+        assert_eq!(slow.path, out.join("Same (4).mp4"));
+        assert_eq!(read("Same (4).mp4").trim(), "slow");
+        for (url, saved) in fast {
+            assert!(!saved.already_there);
+            assert_eq!(fs::read_to_string(&saved.path).unwrap().trim(), url);
+            // The same link again finds its own file.
+            let again = save(url);
+            assert!(again.already_there);
+            assert_eq!(again.path, saved.path);
+        }
     });
-    // Also when the first ones are done.
-    assert_eq!(
-        save("three", &first.beside()).unwrap().path,
-        out.join("Same (3).mp4")
-    );
-    for (name, url) in [("Same", "one"), ("Same (2)", "two"), ("Same (3)", "three")] {
-        let text = fs::read_to_string(out.join(format!("{name}.mp4"))).unwrap();
-        assert_eq!(text.trim(), url);
-    }
-    assert!(!tmp.path().join("clash").exists());
     // Nothing unfinished is left.
-    assert_eq!(fs::read_dir(&out).unwrap().count(), 3);
+    assert_eq!(fs::read_dir(&out).unwrap().count(), 4);
+}
+
+#[test]
+fn a_playlist_is_saved_by_ytdlp_itself() {
+    let (tmp, tool) = setup(
+        "yt-dlp",
+        r#"dir=$(dirname "$0"); printf '%s\n' "$@" > "$0.args"; echo x >> "$dir/runs"
+echo '[streamstitch:title] {"title": "One", "filename": "/x/One.mp4", "playlist_count": 2}'
+[ "$3" = -P ] || sleep 60
+for name in One Two; do echo "$name" > "${2#home:}/$name.mp4"; echo "[streamstitch:file] \"${2#home:}/$name.mp4\""; done"#,
+    );
+    let mut options = save_options(Container::Mp4, usual(None));
+    options.folder = tmp.path().join("out");
+    let events = Jobs::default();
+    let cancel = CancelToken::default();
+    let saved = save(&ytdlp(tool.clone()), &options, &cancel, &|e| events.push(e)).unwrap();
+    assert_eq!(
+        (saved.files, saved.path),
+        (2, options.folder.join("Two.mp4"))
+    );
+    let args = args_of(&tool);
+    assert_eq!(args[1], format!("home:{}", options.folder.display()));
+    assert!(args[3].starts_with("temp:.streamstitch-"));
+    assert_eq!(args[4], "-w");
+    assert_eq!(events.without_logs().len(), 1);
 }
 
 #[test]
@@ -312,10 +332,8 @@ fn a_percent_sign_in_the_folder_is_kept() {
     )
     .unwrap_err();
     // yt-dlp does not read this one as a template.
-    assert_eq!(
-        args_of(&tool)[1],
-        format!("home:{}", options.folder.display())
-    );
+    let home = format!("home:{}/.streamstitch-", options.folder.display());
+    assert!(args_of(&tool)[1].starts_with(&home));
 }
 
 #[test]
@@ -340,7 +358,7 @@ fn a_playlist_is_saved_even_when_one_file_is_gone() {
         r#"touch DIR/b.mp4; echo '[streamstitch:file] "DIR/a.mp4"'; echo '[streamstitch:file] "DIR/b.mp4"'"#,
     );
     let saved = result.unwrap();
-    assert_eq!((saved.path, saved.files), (tmp.path().join("b.mp4"), 1));
+    assert_eq!((saved.path, saved.files), (tmp.path().join("out/b.mp4"), 1));
 }
 
 #[test]
@@ -436,7 +454,7 @@ fn save_reports_the_title_the_streams_and_the_file() {
     assert_eq!(
         saved.unwrap(),
         Saved {
-            path: tmp.path().join("v é.mp4"),
+            path: tmp.path().join("out/v é.mp4"),
             size: 5,
             files: 1,
             // One of its streams was there, not the file.
@@ -506,7 +524,7 @@ printf 123 > DIR/v.mp3"#,
     let saved = saved.unwrap();
     assert!(saved.already_there);
     assert_eq!((saved.files, saved.size), (1, 3));
-    assert_eq!(saved.path, tmp.path().join("v.mp3"));
+    assert_eq!(saved.path, tmp.path().join("out/v.mp3"));
     // Nothing is converted.
     assert!(!events.all().contains(&JobEvent::Joining));
 }
@@ -524,7 +542,7 @@ printf 123 > DIR/a.mp4; printf 12 > DIR/b.mp4"#;
     assert_eq!(
         saved.unwrap(),
         Saved {
-            path: tmp.path().join("b.mp4"),
+            path: tmp.path().join("out/b.mp4"),
             size: 5,
             files: 2,
             already_there: false,
@@ -962,6 +980,19 @@ fn equal_names_are_numbered() {
             "a_b (3).mp4"
         ]
     );
+}
+
+#[test]
+fn a_joined_folder_replaces_nothing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let tool = script(tmp.path(), "ffmpeg", FAKE_FFMPEG);
+    let pairs = [cache_pair(tmp.path(), "1", "One", GOOD)];
+    fs::write(tmp.path().join("One.mp4"), "from before").unwrap();
+    let cancel = CancelToken::default();
+    join_folder(&ffmpeg(tool), &pairs, tmp.path(), &cancel, &|_| ()).unwrap();
+    let before = fs::read_to_string(tmp.path().join("One.mp4")).unwrap();
+    assert_eq!(before, "from before");
+    assert!(tmp.path().join("One (2).mp4").exists());
 }
 
 #[test]

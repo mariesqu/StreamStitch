@@ -71,7 +71,7 @@ pub struct SaveOptions {
     pub cookie_browser: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Saved {
     /// The last file, when there are several.
     pub path: PathBuf,

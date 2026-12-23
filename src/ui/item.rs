@@ -79,10 +79,12 @@ impl Item {
         match &mut self.work {
             Work::Link(link) => link.progress = Progress::default(),
             Work::Files(_) => {}
-            // All of them again: the engine numbers equal titles in order.
+            // Those that are joined stay as they are.
             Work::Folder(folder) => {
                 for pair in &mut folder.pairs {
-                    pair.state = PairState::Waiting;
+                    if !matches!(pair.state, PairState::Done(_)) {
+                        pair.state = PairState::Waiting;
+                    }
                 }
             }
         }
@@ -796,6 +798,8 @@ pub struct Folder {
     pub path: PathBuf,
     pub output: PathBuf,
     pairs: Vec<PairItem>,
+    /// Indexes of those that are joined in this try.
+    batch: Vec<usize>,
 }
 
 struct PairItem {
@@ -816,6 +820,7 @@ impl Folder {
             output: path.join("merged_output"),
             path,
             pairs: Vec::new(),
+            batch: Vec::new(),
         }
     }
 
@@ -827,8 +832,16 @@ impl Folder {
         self.pairs = pairs.into_iter().map(waiting).collect();
     }
 
-    pub fn pairs(&self) -> Vec<CachePair> {
-        self.pairs.iter().map(|pair| pair.files.clone()).collect()
+    pub fn count(&self) -> usize {
+        self.pairs.len()
+    }
+
+    /// Those that are not joined yet.
+    pub fn next_batch(&mut self) -> Vec<CachePair> {
+        let is_joined = |i: &usize| matches!(self.pairs[*i].state, PairState::Done(_));
+        self.batch = (0..self.pairs.len()).filter(|i| !is_joined(i)).collect();
+        let files = |i: &usize| self.pairs[*i].files.clone();
+        self.batch.iter().map(files).collect()
     }
 
     /// The file of a pair that was joined.
@@ -851,7 +864,8 @@ impl Folder {
             ),
             _ => return,
         };
-        if let Some(pair) = self.pairs.get_mut(index) {
+        let pair = self.batch.get(index).and_then(|i| self.pairs.get_mut(*i));
+        if let Some(pair) = pair {
             pair.state = state;
         }
     }

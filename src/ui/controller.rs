@@ -326,7 +326,7 @@ impl Controller {
                 }
                 Work::Files(files) if files.ready().is_err() => return,
                 Work::Files(_) => false,
-                Work::Folder(folder) => folder.pairs().is_empty(),
+                Work::Folder(folder) => folder.count() == 0,
             };
             row.item.start_over();
             row.state = if looks_up {
@@ -666,7 +666,7 @@ impl Controller {
 
     fn start_job(&self, id: i32) {
         self.changed.borrow_mut().insert(id);
-        self.with_row(id, |row| match &row.item.work {
+        self.with_row(id, |row| match &mut row.item.work {
             Work::Link(link) => {
                 let (options, place) = (link.options(), link.place.clone());
                 self.run(id, move |tools, cancel, emit| {
@@ -685,7 +685,7 @@ impl Controller {
                 });
             }
             Work::Folder(folder) => {
-                let (pairs, output) = (folder.pairs(), folder.output.clone());
+                let (pairs, output) = (folder.next_batch(), folder.output.clone());
                 self.run(id, move |tools, cancel, emit| {
                     Outcome::Joined(engine::join_folder(tools, &pairs, &output, cancel, emit))
                 });
@@ -852,7 +852,10 @@ fn take_in(item: &mut Item, outcome: Outcome) -> Result<State, AppError> {
             if failed == 0 {
                 return Ok(State::Done);
             }
-            let count = ok + failed;
+            let count = match &item.work {
+                Work::Folder(folder) => folder.count(),
+                _ => (ok + failed) as usize,
+            };
             Err(AppError::Other(format!(
                 "{failed} of {count} could not be joined. The reason is below."
             )))

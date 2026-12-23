@@ -165,8 +165,9 @@ while [ ! -e "$dir/go-$name" ]; do
     sleep 0.02
 done
 grep '^ERROR' "$dir/go-$name" >&2 && exit 1
-echo video > "$dir/$name.mp4"
-echo "[streamstitch:file] \"$dir/$name.mp4\"""#;
+home=${2#home:}
+echo video > "$home/$name.mp4"
+echo "[streamstitch:file] \"$home/$name.mp4\"""#;
 
 #[cfg(unix)]
 fn with_ytdlp(dir: &Path) -> Ui {
@@ -721,6 +722,14 @@ fn joins_a_folder() {
     ui.app().invoke_show_pair(row.id, 1 - good as i32);
     ui.app().invoke_show_pair(row.id, good as i32);
     assert_eq!(SHOWN.take(), [cache.join("merged_output/good.mp4")]);
+
+    // Only the one that failed is tried again.
+    ui.app().invoke_go(row.id);
+    ui.wait_for_status("1 needs you");
+    let row = ui.row("bilibili/download");
+    assert_eq!(row.side, "1 of 2 joined");
+    assert!(row.message.starts_with("1 of 2 could not"));
+    assert!(!cache.join("merged_output/good (2).mp4").exists());
 }
 
 #[test]

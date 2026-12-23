@@ -51,7 +51,10 @@ pub fn join_folder(
     let mut used = HashSet::new();
     for (index, pair) in pairs.iter().enumerate() {
         emit(JobEvent::PairStarted { index });
-        let output = folder.join(format!("{}.mp4", unused_name(&pair.title, &mut used)));
+        let output = folder.join(format!(
+            "{}.mp4",
+            unused_name(&pair.title, folder, &mut used)
+        ));
         let (video, audio) = (&pair.video_path, &pair.audio_path);
         let result = match join_files(ffmpeg, video, audio, &output, cancel, emit) {
             Err(AppError::Cancelled) => return Err(AppError::Cancelled),
@@ -81,7 +84,7 @@ fn safe_name(title: &str) -> String {
         .collect()
 }
 
-fn unused_name(title: &str, used: &mut HashSet<String>) -> String {
+fn unused_name(title: &str, folder: &Path, used: &mut HashSet<String>) -> String {
     let mut name = safe_name(title);
     if name.trim_matches([' ', '.']).is_empty() {
         name = "Untitled".to_string();
@@ -89,7 +92,7 @@ fn unused_name(title: &str, used: &mut HashSet<String>) -> String {
     let mut unused = name.clone();
     let mut number = 2;
     // Windows and macOS do not tell `a` from `A`.
-    while !used.insert(unused.to_lowercase()) {
+    while !used.insert(unused.to_lowercase()) || folder.join(format!("{unused}.mp4")).exists() {
         unused = format!("{name} ({number})");
         number += 1;
     }

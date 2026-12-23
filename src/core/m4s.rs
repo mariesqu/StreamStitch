@@ -1,5 +1,5 @@
 use std::fs;
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, Write};
 use std::path::Path;
 use tempfile::NamedTempFile;
 
@@ -31,13 +31,11 @@ pub fn fix_m4s_to_tempfile(path: &Path) -> io::Result<Option<NamedTempFile>> {
         return Ok(None);
     }
 
-    let data = fs::read(path)?;
-    if offset >= data.len() {
-        return Ok(None);
-    }
-
+    // Not through the memory: it can be some gigabytes.
+    let mut file = fs::File::open(path)?;
+    file.seek(io::SeekFrom::Start(offset as u64))?;
     let mut tmp = NamedTempFile::new()?;
-    tmp.write_all(&data[offset..])?;
+    io::copy(&mut file, &mut tmp)?;
     tmp.flush()?;
     Ok(Some(tmp))
 }
