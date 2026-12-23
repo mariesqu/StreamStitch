@@ -37,9 +37,11 @@ const SLEEPING_CHILD: &str = r#"sleep 60 & echo $! > "$0.pid"; echo started; wai
 
 /// The same, with the child in another process group: it survives the kill and
 /// keeps the output pipes open.
-const ESCAPED_CHILD: &str = r#"if command -v setsid >/dev/null; then setsid sleep 60 & # Linux
-else set -m; sleep 60 & fi # macOS
-echo $! > "$0.pid"; echo started; wait"#;
+const ESCAPED_CHILD: &str = r#"child='echo $$ > "$0.pid"; exec sleep 60'
+if command -v setsid >/dev/null; then setsid sh -c "$child" "$0" & # Linux
+else set -m; sh -c "$child" "$0" & fi # macOS
+while [ ! -s "$0.pid" ]; do sleep 0.01; done # it has left the group
+echo started; wait"#;
 
 fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
     let path = dir.join(name);
