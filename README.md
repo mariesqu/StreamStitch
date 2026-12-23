@@ -2,9 +2,9 @@
 
 **The easiest way to download and save videos from 1000+ websites — no command line needed.**
 
-StreamStitch is a free, open-source desktop app for Windows, macOS, and Linux. Paste a URL, pick your quality, and get a single, fully playable video file. It also handles merging separate video and audio files (especially useful for bilibili downloads).
+StreamStitch is a free, open-source desktop app for Windows, macOS, and Linux. Paste one link or several, and get single, fully playable video files. It also joins separate video and audio files (especially useful for bilibili downloads).
 
-> **[⬇ Download the latest version](https://github.com/mariesqu/StreamStitch-/releases/latest)**
+> **[⬇ Download the latest version](https://github.com/mariesqu/StreamStitch/releases/latest)**
 
 ---
 
@@ -13,29 +13,37 @@ StreamStitch is a free, open-source desktop app for Windows, macOS, and Linux. P
 | Feature | Description |
 |---|---|
 | **Download from 1000+ sites** | YouTube, bilibili, Twitter/X, TikTok, Reddit, Instagram, Twitch, and more |
-| **Pick your quality** | Best available, 1080p, 720p, 480p, or audio-only MP3 |
-| **Merge video + audio** | Combine separate video and audio files into one — no quality loss |
-| **Fix bilibili files** | Automatically repairs the broken headers in bilibili VIP downloads |
-| **Batch processing** | Merge an entire bilibili download folder in one click |
-| **Browser cookies** | Log into Chrome, Firefox, Edge, Brave, or Opera to access VIP/premium content |
-| **No re-encoding** | Merging is instant — it copies streams directly without touching quality |
+| **Several at once** | Paste many links: two download at a time, and the others wait in the list |
+| **Pick your quality** | Best available, 1080p, 720p or 480p, as MP4 or MKV, or audio-only MP3 |
+| **Choose first** | See which qualities and languages a site offers, and their size, before you download |
+| **Join video + audio** | Combine separate video and audio files into one, with no quality loss |
+| **bilibili folders** | Join a whole download folder in one go; broken headers are repaired by themselves |
+| **Sign-in videos** | Use your sign-in from Chrome, Firefox, Edge, Brave, or Opera for VIP/premium content |
+| **Stays up to date** | One click gets the latest yt-dlp when a site stops working, with no new version of the app |
+| **Light and dark** | Follows the theme of your system |
 
 ---
 
 ## Screenshots
 
-> *Coming soon — contributions welcome!*
+Each row shows its video and its audio, and the file they become:
+
+![The list with two downloads running, one waiting and one done](docs/window-dark.png)
+
+**Choose…** shows what the site offers before anything is downloaded:
+
+![Choosing a quality and a language for a video](docs/window-light.png)
 
 ---
 
 ## Installation
 
-StreamStitch ships as a single installer — no Python, no command line, no extra software required. Everything is bundled inside.
+StreamStitch ships as a single installer — no Python, no command line, no extra software required. Everything is bundled inside. If you have version 1, install version 2 over it.
 
 ### Windows
 
-1. Go to the **[Releases page](https://github.com/mariesqu/StreamStitch-/releases/latest)**
-2. Download **`StreamStitch_1.0.0_x64-setup.exe`** (or the `.msi` file)
+1. Go to the **[Releases page](https://github.com/mariesqu/StreamStitch/releases/latest)**
+2. Download **`StreamStitch_2.0.0_x64-setup.exe`** (or the `.msi` file)
 3. Run the installer — Windows may show a SmartScreen warning (click **"More info" → "Run anyway"**)
 4. Launch StreamStitch from your Start Menu
 
@@ -43,8 +51,8 @@ StreamStitch ships as a single installer — no Python, no command line, no extr
 
 ### macOS
 
-1. Go to the **[Releases page](https://github.com/mariesqu/StreamStitch-/releases/latest)**
-2. Download **`StreamStitch_1.0.0_x64.dmg`** (Intel) or **`StreamStitch_1.0.0_aarch64.dmg`** (Apple Silicon / M1/M2/M3)
+1. Go to the **[Releases page](https://github.com/mariesqu/StreamStitch/releases/latest)**
+2. Download **`StreamStitch_2.0.0_x64.dmg`** (Intel) or **`StreamStitch_2.0.0_aarch64.dmg`** (Apple Silicon / M1/M2/M3)
 3. Open the `.dmg` and drag StreamStitch to your Applications folder
 4. On first launch, right-click the app → **Open** (macOS Gatekeeper will ask for confirmation the first time)
 
@@ -54,19 +62,22 @@ StreamStitch ships as a single installer — no Python, no command line, no extr
 
 ### Linux
 
-1. Go to the **[Releases page](https://github.com/mariesqu/StreamStitch-/releases/latest)**
+1. Go to the **[Releases page](https://github.com/mariesqu/StreamStitch/releases/latest)**
 2. Download the right package for your distribution:
-   - **Ubuntu / Debian / Mint:** `StreamStitch_1.0.0_amd64.deb`
-   - **Fedora / RHEL / openSUSE:** `StreamStitch-1.0.0-1.x86_64.rpm`
-   - **Any distro (AppImage):** `StreamStitch_1.0.0_amd64.AppImage`
+   - **Ubuntu / Debian / Mint:** `StreamStitch_2.0.0_amd64.deb`
+   - **Fedora / openSUSE / RHEL 10:** `StreamStitch-2.0.0-1.x86_64.rpm`
+   - **Any distro (AppImage):** `StreamStitch_2.0.0_amd64.AppImage`
 3. Install it:
    ```bash
    # Debian/Ubuntu
-   sudo dpkg -i StreamStitch_1.0.0_amd64.deb
+   sudo apt install ./StreamStitch_2.0.0_amd64.deb
+
+   # Fedora
+   sudo dnf install ./StreamStitch-2.0.0-1.x86_64.rpm
 
    # AppImage (no install needed — just run it)
-   chmod +x StreamStitch_1.0.0_amd64.AppImage
-   ./StreamStitch_1.0.0_amd64.AppImage
+   chmod +x StreamStitch_2.0.0_amd64.AppImage
+   ./StreamStitch_2.0.0_amd64.AppImage
    ```
 
 ---
@@ -82,7 +93,9 @@ The window is a list. Everything you save or join is a row in it, with its video
 3. Click **Save**. Or click **Choose…** to see first which qualities and languages the site offers, and their size.
 4. When it is done, click **Show file**.
 
-Videos go to your Downloads folder. If two links in the list have the same title, the second file is numbered. If a file with that name was there from before, the row says so and nothing is downloaded. **Settings** at the bottom changes that.
+Videos go to your Downloads folder. **Settings** at the bottom changes that.
+
+If two links in the list have the same title, the second file is numbered. If a file with that name was there from before, the row says so and nothing is downloaded.
 
 **For VIP / premium content:** Open **Settings** and pick the browser you're logged in with. If a video needs it, its row also offers this by itself.
 
@@ -174,7 +187,7 @@ Many video platforms serve video and audio as separate streams (called MPEG-DASH
 
 StreamStitch:
 1. Downloads both streams using **yt-dlp**
-2. Optionally repairs bilibili's broken M4S headers (they prepend garbage bytes before the actual video data)
+2. Repairs bilibili's broken M4S headers (they prepend garbage bytes before the actual video data)
 3. Merges them into one file using **FFmpeg** stream copy — no re-encoding means instant merging and zero quality loss
 
 ---
@@ -190,7 +203,7 @@ StreamStitch:
 
 ## Contributing
 
-Contributions are very welcome! Whether it's a bug report, a new feature, a translation, or a screenshot for the README — all help is appreciated.
+Contributions are very welcome! Whether it's a bug report, a new feature, or a translation — all help is appreciated.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines.
 
@@ -215,5 +228,7 @@ This project is not affiliated with bilibili, YouTube, or any other platform.
 MIT License — see [LICENSE](LICENSE) for details.
 
 The user interface is made with [Slint](https://slint.dev/), used under its royalty-free license.
+
+<a href="https://slint.dev"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/slint-ui/slint/master/logo/MadeWithSlint-logo-dark.svg"><img alt="Made with Slint" src="https://raw.githubusercontent.com/slint-ui/slint/master/logo/MadeWithSlint-logo-light.svg" height="60"></picture></a>
 
 Both **yt-dlp** (Unlicense) and **FFmpeg** (GPL/LGPL) are bundled in the installer. FFmpeg source code is available at [ffmpeg.org](https://ffmpeg.org/).

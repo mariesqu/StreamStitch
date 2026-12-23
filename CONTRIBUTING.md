@@ -8,7 +8,7 @@ Thank you for taking the time to contribute! All types of contributions are welc
 
 Before opening an issue, please:
 
-1. Check if the bug has already been reported in [Issues](https://github.com/mariesqu/StreamStitch-/issues)
+1. Check if the bug has already been reported in [Issues](https://github.com/mariesqu/StreamStitch/issues)
 2. Make sure you're using the latest release
 3. Include in your report:
    - Your OS and version (e.g. Windows 11, macOS Ventura, Ubuntu 22.04)
@@ -34,8 +34,8 @@ Open an issue with the label `enhancement`. Describe what you'd like and why it 
 ### Setup
 
 ```bash
-git clone https://github.com/mariesqu/StreamStitch-.git
-cd StreamStitch-
+git clone https://github.com/mariesqu/StreamStitch.git
+cd StreamStitch
 cargo run
 ```
 
