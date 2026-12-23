@@ -78,6 +78,18 @@ export NO_STRIP=true
 # Lets linuxdeploy's plugins, AppImages themselves, run without FUSE.
 export APPIMAGE_EXTRACT_AND_RUN=1
 
+if [ "$HOSTS" = Linux ]; then
+  # cargo-packager would download this file with too few permissions: the
+  # AppImage tool refuses a start file that not everyone can run.
+  CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/.cargo-packager/AppImage"
+  mkdir -p "$CACHE"
+  curl -fL --retry 3 --silent --show-error -o "$WORK/AppRun" \
+    https://github.com/tauri-apps/binary-releases/releases/download/apprun-old/AppRun-x86_64
+  echo "f30140a43a0a59e46db21bdefdf749b9e9f2c6946e92afabbacf98b8ae73fb4f  $WORK/AppRun" | sha256sum -c -
+  chmod 755 "$WORK/AppRun"
+  mv "$WORK/AppRun" "$CACHE/AppRun-x86_64"
+fi
+
 cargo packager --release --target "$TARGET" --packages streamstitch \
   --formats "$FORMATS" --out-dir "$OUT"
 

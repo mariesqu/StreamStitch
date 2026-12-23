@@ -53,6 +53,15 @@ fetch() { # fetch <url> <file>
     --silent --show-error -o "$2" "$1"
 }
 
+extract_zip() { # extract_zip <file> <folder>
+  if command -v unzip >/dev/null; then
+    unzip -q "$1" -d "$2"
+  else
+    # Git Bash may have none, but the tar of Windows itself reads zip files.
+    "$(cygpath -u "$SYSTEMROOT")/System32/tar.exe" -xf "$(cygpath -w "$1")" -C "$(cygpath -w "$2")"
+  fi
+}
+
 # Files are moved into place only when complete, so an interrupted run is
 # never taken for a finished one.
 if [ -s "$YTDLP" ]; then
@@ -69,7 +78,7 @@ else
   fetch "$FFMPEG_URL" "$WORK/archive"
   mkdir "$WORK/ffmpeg"
   case "$FFMPEG_URL" in
-    *.zip) unzip -q "$WORK/archive" -d "$WORK/ffmpeg" ;;
+    *.zip) extract_zip "$WORK/archive" "$WORK/ffmpeg" ;;
     *) tar -xJf "$WORK/archive" -C "$WORK/ffmpeg" ;;
   esac
   FOUND="$(find "$WORK/ffmpeg" -type f -name "ffmpeg$EXE")"
