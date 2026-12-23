@@ -574,6 +574,41 @@ fn joins_two_files() {
 
 #[cfg(unix)]
 #[test]
+fn a_join_never_replaces_the_file_of_another() {
+    let dir = temp();
+    m4s_pair(dir.path(), "one");
+    std::fs::write(dir.path().join("video_merged.mp4"), "from before").unwrap();
+    let ui = with_ffmpeg(dir.path());
+    // The same video twice, both added before either is joined.
+    let ids = [0, 1].map(|_| {
+        ui.app().invoke_join_files();
+        let id = ui.rows()[0].id;
+        ui.controller.set_video(id, dir.path().join("video.m4s"));
+        ui.controller.set_audio(id, dir.path().join("audio.m4s"));
+        id
+    });
+    for id in ids {
+        ui.app().invoke_go(id);
+    }
+    // The answer of a dialog that was still open.
+    ui.controller
+        .set_output(ids[0], &dir.path().join("late.mp4"));
+    ui.wait_for_status("Nothing running");
+
+    assert_eq!(ui.read("video_merged.mp4"), "from before");
+    for (id, name) in ids
+        .iter()
+        .zip(["video_merged (2).mp4", "video_merged (3).mp4"])
+    {
+        let row = ui.rows().into_iter().find(|row| row.id == *id).unwrap();
+        let path = dir.path().join(name);
+        assert!(path.exists());
+        assert!(row.message.starts_with(&*path.to_string_lossy()));
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn joins_a_folder() {
     let dir = temp();
     let cache = dir.path().join("bilibili/download");
@@ -991,7 +1026,7 @@ fn sign_in(title: &str) -> (Item, State) {
 fn two_files(folder: &str) -> (Item, State) {
     let mut files = Files::default();
     let video = Path::new(folder).join("video.m4s");
-    files.set_video(&video);
+    files.set_video(&video, |_| false);
     files.set_audio(&Path::new(folder).join("audio.m4s"));
     files.needs_repair(&video);
     (Item::new(Work::Files(files), true), State::ToChoose)
@@ -1062,7 +1097,7 @@ fn scenes() -> Vec<Scene> {
     joining_open.read(JobEvent::Joining);
 
     let mut interview = Files::default();
-    interview.set_video(Path::new("/x/interview_cam.mp4"));
+    interview.set_video(Path::new("/x/interview_cam.mp4"), |_| false);
     interview.set_audio(Path::new("/x/interview_mic.wav"));
     let interview = Item::new(Work::Files(interview), false);
 

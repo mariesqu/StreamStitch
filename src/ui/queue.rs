@@ -2,6 +2,15 @@
 
 /// How many jobs run at a time.
 const AT_ONCE: usize = 2;
+/// How many links are looked up at a time, beside the jobs. More would make
+/// sites refuse some of them.
+const LOOKUPS_AT_ONCE: usize = 4;
+
+/// What a row works on.
+pub trait Target {
+    /// Both write to the same place.
+    fn clashes(&self, other: &Self) -> bool;
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum State {
@@ -49,7 +58,7 @@ pub struct Queue<T> {
     update: Update,
 }
 
-impl<T> Queue<T> {
+impl<T: Target> Queue<T> {
     pub fn new() -> Self {
         Self {
             rows: Vec::new(),
@@ -60,6 +69,10 @@ impl<T> Queue<T> {
 
     pub fn position(&self, id: i32) -> Option<usize> {
         self.rows.iter().position(|row| row.id == id)
+    }
+
+    pub fn items(&self) -> impl Iterator<Item = (i32, &T)> {
+        self.rows.iter().map(|row| (row.id, &row.item))
     }
 
     pub fn get_mut(&mut self, id: i32) -> Option<&mut Row<T>> {
@@ -128,7 +141,13 @@ impl<T> Queue<T> {
             Update::No => {}
         }
 
-        let to_look_up = |row: &&mut Row<T>| row.state == State::LookingUp && !row.busy;
+        // A scan of a folder is not counted: it asks no site.
+        let looks_up = |row: &&Row<T>| row.state == State::LookingUp && row.link.is_some();
+        let busy = self.rows.iter().filter(looks_up).filter(|row| row.busy);
+        let is_full = busy.count() >= LOOKUPS_AT_ONCE;
+        let to_look_up = |row: &&mut Row<T>| {
+            row.state == State::LookingUp && !row.busy && (row.link.is_none() || !is_full)
+        };
         if let Some(row) = self.rows.iter_mut().find(to_look_up) {
             row.busy = true;
             return Some(Start::LookUp(row.id));
@@ -140,8 +159,10 @@ impl<T> Queue<T> {
         }
         // The one that was added first, not the one on top.
         let can_run = |row: &&Row<T>| {
-            let same_link = |other: &Row<T>| row.link.is_some() && other.link == row.link;
-            row.state == State::Waiting && !self.rows.iter().filter(running).any(same_link)
+            let clashes = |other: &Row<T>| {
+                (row.link.is_some() && other.link == row.link) || row.item.clashes(&other.item)
+            };
+            row.state == State::Waiting && !self.rows.iter().filter(running).any(clashes)
         };
         let next = self.rows.iter().filter(can_run).map(|row| row.id).min()?;
         let row = self.get_mut(next)?;
@@ -183,35 +204,42 @@ impl<T> Queue<T> {
 mod tests {
     use super::*;
 
+    /// Files with the same number, other than 0, go to the same place.
+    impl Target for u8 {
+        fn clashes(&self, other: &Self) -> bool {
+            *self != 0 && self == other
+        }
+    }
+
     /// Rows with these links, added at once.
-    fn queue(links: &[&str], state: State) -> Queue<()> {
+    fn queue(links: &[&str], state: State) -> Queue<u8> {
         let mut queue = Queue::new();
         add(&mut queue, links, state);
         queue
     }
 
-    fn add(queue: &mut Queue<()>, links: &[&str], state: State) -> Vec<i32> {
-        let link = |link: &&str| (Some((*link).into()), ());
+    fn add(queue: &mut Queue<u8>, links: &[&str], state: State) -> Vec<i32> {
+        let link = |link: &&str| (Some((*link).into()), 0);
         queue.add(state, links.iter().map(link).collect())
     }
 
     /// A row for files from the disk.
-    fn add_files(queue: &mut Queue<()>, state: State) -> i32 {
-        queue.add(state, vec![(None, ())])[0]
+    fn add_files(queue: &mut Queue<u8>, state: State) -> i32 {
+        queue.add(state, vec![(None, 0)])[0]
     }
 
-    fn start_all(queue: &mut Queue<()>) -> Vec<Start> {
+    fn start_all(queue: &mut Queue<u8>) -> Vec<Start> {
         std::iter::from_fn(|| queue.start_next()).collect()
     }
 
     /// The links of the rows in this state.
-    fn links(queue: &Queue<()>, state: State) -> Vec<&str> {
+    fn links(queue: &Queue<u8>, state: State) -> Vec<&str> {
         let rows = queue.rows.iter().filter(|row| row.state == state);
         rows.filter_map(|row| row.link.as_deref()).collect()
     }
 
-    fn id(queue: &Queue<()>, link: &str) -> i32 {
-        let has_link = |row: &&Row<()>| row.link.as_deref() == Some(link);
+    fn id(queue: &Queue<u8>, link: &str) -> i32 {
+        let has_link = |row: &&Row<u8>| row.link.as_deref() == Some(link);
         queue.rows.iter().find(has_link).unwrap().id
     }
 
@@ -271,6 +299,33 @@ mod tests {
         add_files(&mut queue, State::Waiting);
         add_files(&mut queue, State::Waiting);
         assert_eq!(start_all(&mut queue).len(), 2);
+    }
+
+    #[test]
+    fn two_that_write_to_the_same_place_never_run_together() {
+        let mut queue = Queue::new();
+        let add = |place| (None, place);
+        let ids = queue.add(State::Waiting, vec![add(1), add(1), add(2)]);
+        assert_eq!(
+            start_all(&mut queue),
+            [Start::Job(ids[0]), Start::Job(ids[2])]
+        );
+        queue.finish(ids[2], State::Done);
+        assert_eq!(start_all(&mut queue), []);
+        queue.finish(ids[0], State::Done);
+        assert_eq!(start_all(&mut queue), [Start::Job(ids[1])]);
+    }
+
+    #[test]
+    fn many_lookups_take_turns() {
+        let mut queue = queue(&["a", "b", "c", "d", "e", "f"], State::LookingUp);
+        let scan = add_files(&mut queue, State::LookingUp);
+        // The scan and four links.
+        let started = start_all(&mut queue);
+        assert_eq!(started.len(), 5);
+        assert!(started.contains(&Start::LookUp(scan)));
+        queue.finish(id(&queue, "a"), State::ToChoose);
+        assert_eq!(start_all(&mut queue), [Start::LookUp(id(&queue, "e"))]);
     }
 
     #[test]

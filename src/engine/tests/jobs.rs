@@ -842,14 +842,16 @@ fn a_process_that_keeps_the_output_open_is_not_waited_for() {
 
     let (_tmp, tool) = setup("yt-dlp", ESCAPED_CHILD);
     let cancel = CancelToken::default();
-    let start = Instant::now();
+    let cancelled_at = Mutex::new(None);
     let result = save(&ytdlp(tool.clone()), &options, &cancel, &|event| {
         if event == JobEvent::Log("started".into()) {
+            *cancelled_at.lock().unwrap() = Some(Instant::now());
             cancel.cancel();
         }
     });
     assert!(matches!(result, Err(AppError::Cancelled)));
-    assert!(start.elapsed() < Duration::from_secs(10));
+    let cancelled_at = cancelled_at.lock().unwrap().expect("never started");
+    assert!(cancelled_at.elapsed() < Duration::from_secs(2));
     let pid = child_pid(&tool);
     assert!(is_alive(pid), "the test needs a child that survives");
     unsafe { libc::kill(pid, libc::SIGKILL) };

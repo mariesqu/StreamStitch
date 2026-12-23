@@ -3,10 +3,6 @@ import { App } from "bridge.slint";
 import { Btn, LineInput, MenuBtn, Select, Variant } from "controls.slint";
 
 export component TopBar inherits VerticalLayout {
-    public function focus-links() {
-        links.focus();
-    }
-
     HorizontalLayout {
         padding: Theme.edge-space;
         padding-top: 14px;

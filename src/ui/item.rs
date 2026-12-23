@@ -9,7 +9,7 @@ use streamstitch::core::cache_scanner::CachePair;
 use streamstitch::core::error::AppError;
 use streamstitch::engine::{Container, JobEvent, LinkInfo, Pick, SaveOptions, Saved, StreamKind};
 
-use super::queue::State;
+use super::queue::{State, Target};
 use super::words::{self, Usual};
 use super::{Chip, Grid, Mark, Pair, Row, Thread, Tone};
 
@@ -43,6 +43,16 @@ struct Models {
     videos: Rc<VecModel<Chip>>,
     audios: Rc<VecModel<Chip>>,
     pairs: Rc<VecModel<Pair>>,
+}
+
+impl Target for Item {
+    fn clashes(&self, other: &Self) -> bool {
+        match (&self.work, &other.work) {
+            (Work::Files(a), Work::Files(b)) => a.output == b.output,
+            (Work::Folder(a), Work::Folder(b)) => a.output == b.output,
+            _ => false,
+        }
+    }
 }
 
 impl Item {
@@ -617,13 +627,17 @@ pub struct Files {
 type ThreePaths = (PathBuf, PathBuf, PathBuf);
 
 impl Files {
-    /// Suggests an output next to it.
-    pub fn set_video(&mut self, path: &Path) {
+    /// Suggests an output next to it, with a name that is not `taken`.
+    pub fn set_video(&mut self, path: &Path, taken: impl Fn(&Path) -> bool) {
         self.video = Some(path.to_path_buf());
         self.video_repair = false;
         if !self.output_picked {
             let stem = path.file_stem().unwrap_or_default().to_string_lossy();
-            self.output = Some(path.with_file_name(format!("{stem}_merged.mp4")));
+            let name = |number| match number {
+                1 => path.with_file_name(format!("{stem}_merged.mp4")),
+                _ => path.with_file_name(format!("{stem}_merged ({number}).mp4")),
+            };
+            self.output = (1..).map(name).find(|output| !taken(output));
         }
     }
 
@@ -1162,12 +1176,12 @@ mod tests {
     fn a_new_output_is_suggested_until_one_is_picked() {
         let mut files = Files::default();
         assert!(files.ready().is_err());
-        files.set_video(Path::new("/videos/a.b.mkv"));
+        files.set_video(Path::new("/videos/a.b.mkv"), |_| false);
         assert_eq!(files.output(), Some(Path::new("/videos/a.b_merged.mp4")));
-        files.set_video(Path::new("/videos/c.mkv"));
+        files.set_video(Path::new("/videos/c.mkv"), |_| false);
         assert_eq!(files.output(), Some(Path::new("/videos/c_merged.mp4")));
         files.set_output(Path::new("/x/mine.mp4"));
-        files.set_video(Path::new("/videos/d.mkv"));
+        files.set_video(Path::new("/videos/d.mkv"), |_| false);
         assert_eq!(files.output(), Some(Path::new("/x/mine.mp4")));
         assert_eq!(files.ready(), Err("Choose an audio file first"));
         files.set_audio(Path::new("/videos/d.m4a"));

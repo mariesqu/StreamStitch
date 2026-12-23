@@ -378,17 +378,40 @@ impl Controller {
     // ── Files and folders, from the dialogs ─────────────────────────────────
 
     pub fn set_video(&self, id: i32, path: PathBuf) {
-        self.change_files(id, |files| files.set_video(&path));
+        let queue = self.queue.borrow();
+        let others: Vec<_> = queue
+            .items()
+            .filter(|(other, _)| *other != id)
+            .filter_map(|(_, item)| match &item.work {
+                Work::Files(files) => files.output().map(Path::to_path_buf),
+                _ => None,
+            })
+            .collect();
+        drop(queue);
+        let taken = |output: &Path| output.exists() || others.iter().any(|other| other == output);
+        self.change_unless_started(id, |work| {
+            if let Work::Files(files) = work {
+                files.set_video(&path, taken);
+            }
+        });
         self.look_at_header(id, path);
     }
 
     pub fn set_audio(&self, id: i32, path: PathBuf) {
-        self.change_files(id, |files| files.set_audio(&path));
+        self.change_unless_started(id, |work| {
+            if let Work::Files(files) = work {
+                files.set_audio(&path);
+            }
+        });
         self.look_at_header(id, path);
     }
 
     pub fn set_output(&self, id: i32, path: &Path) {
-        self.change_files(id, |files| files.set_output(path));
+        self.change_unless_started(id, |work| {
+            if let Work::Files(files) = work {
+                files.set_output(path);
+            }
+        });
     }
 
     /// Where the row saves: a file for two files, else a folder.
@@ -402,7 +425,7 @@ impl Controller {
     }
 
     pub fn set_place(&self, id: i32, place: PathBuf) {
-        self.change(id, |row| match &mut row.item.work {
+        self.change_unless_started(id, |work| match work {
             Work::Link(link) => link.folder = place,
             Work::Folder(folder) => folder.output = place,
             Work::Files(_) => {}
@@ -752,6 +775,16 @@ impl Controller {
             self.changed.borrow_mut().insert(id);
             self.refresh();
         }
+    }
+
+    /// For the answer of a dialog, which may come when the row already runs:
+    /// it then keeps saying what it really does.
+    fn change_unless_started(&self, id: i32, change: impl FnOnce(&mut Work)) {
+        self.change(id, |row| {
+            if !matches!(row.state, State::Waiting | State::Running | State::Done) {
+                change(&mut row.item.work);
+            }
+        });
     }
 
     fn change_link(&self, id: i32, change: impl FnOnce(&mut Link)) {
